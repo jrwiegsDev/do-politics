@@ -3,7 +3,7 @@
 import psycopg
 from psycopg.rows import dict_row
 
-from app.search import TITLE_QUERY
+from app.search import SUMMARY_MATCH, TITLE_MATCH
 from ingest.categories import LEGISLATION, NOMINATION, PROCEDURAL
 
 FINAL_CATEGORIES = [LEGISLATION, NOMINATION]
@@ -14,7 +14,8 @@ SELECT v.chamber, v.congress, v.session, v.roll_number, v.voted_at,
        v.question, v.issue, v.title, v.result, v.category, v.source_url,
        p.position,
        b.bill_type, b.bill_number, b.title AS bill_title,
-       b.policy_area AS bill_policy_area, b.source_url AS bill_source_url
+       b.policy_area AS bill_policy_area, b.source_url AS bill_source_url,
+       %(words)s::text IS NOT NULL AND NOT {TITLE_MATCH} AS summary_only
 FROM vote_positions p
 JOIN votes v ON v.id = p.vote_id
 LEFT JOIN bills b
@@ -26,8 +27,7 @@ WHERE p.bioguide_id = %(bioguide_id)s
   AND (%(policy_area)s::text IS NULL OR b.policy_area = %(policy_area)s)
   AND (%(bill_type)s::text IS NULL OR b.bill_type = %(bill_type)s)
   AND (%(bill_number)s::int IS NULL OR b.bill_number = %(bill_number)s)
-  AND (%(words)s::text IS NULL
-       OR b.title_search @@ {TITLE_QUERY})
+  AND (%(words)s::text IS NULL OR {TITLE_MATCH} OR {SUMMARY_MATCH})
 ORDER BY v.voted_at DESC, v.roll_number DESC
 LIMIT %(limit)s OFFSET %(offset)s;
 """
@@ -85,6 +85,7 @@ def nest_bill(vote: dict) -> dict:
         "title": vote.pop("bill_title"),
         "policy_area": vote.pop("bill_policy_area"),
         "source_url": vote.pop("bill_source_url"),
+        "summary_only": vote.pop("summary_only"),
     }
     vote["bill"] = bill if bill["bill_type"] else None
     return vote
@@ -108,9 +109,11 @@ def find_recent_votes(
     when that bill is stored. Naming a policy area keeps only votes on bills
     in that area. A bill type and number keep only votes on that bill, and a
     number alone matches a bill of any type. Words keep only votes on bills
-    whose title has them, matched by Postgres full-text search, so 'veteran'
-    also finds 'Veterans'. The offset skips that many votes, for the page
-    after the first.
+    that have them in a title they have gone by or in a stored version of
+    their official summary, matched by Postgres full-text search, so
+    'veteran' also finds 'Veterans'. Each bill says whether the words were
+    found only in its summary (summary_only). The offset skips that many
+    votes, for the page after the first.
     """
     params = {
         "bioguide_id": bioguide_id,

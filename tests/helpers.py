@@ -162,6 +162,16 @@ def add_bill(
     save_bill(conn, bill, list(summaries), list(actions))
 
 
+def add_titles(conn, bill_number, titles):
+    """Store a made-up bill's other titles, as (title, kind) pairs."""
+    for title, kind in titles:
+        conn.execute(
+            "INSERT INTO bill_titles (bill_id, title, kind)"
+            " SELECT id, %s, %s FROM bills WHERE bill_number = %s",
+            [title, kind, bill_number],
+        )
+
+
 def action(
     position,
     acted_on,

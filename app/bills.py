@@ -5,7 +5,7 @@ from typing import Literal
 import psycopg
 from psycopg.rows import dict_row
 
-from app.search import TITLE_QUERY
+from app.search import SUMMARY_MATCH, TITLE_MATCH, WORDS_QUERY
 
 BillType = Literal["hr", "s", "hjres", "sjres", "hconres", "sconres", "hres", "sres"]
 
@@ -137,7 +137,8 @@ SELECT b.congress, b.bill_type, b.bill_number, b.title, b.latest_action_on,
            WHERE a.bill_id = b.id
              AND a.action_type = 'BecameLaw'
        ) AS became_law,
-       vb.congress IS NOT NULL AS voted
+       vb.congress IS NOT NULL AS voted,
+       %(words)s::text IS NOT NULL AND NOT {TITLE_MATCH} AS summary_only
 FROM bills b
 LEFT JOIN voted vb
   ON vb.congress = b.congress
@@ -146,20 +147,14 @@ LEFT JOIN voted vb
 WHERE (%(policy_area)s::text IS NULL OR b.policy_area = %(policy_area)s)
   AND (%(bill_type)s::text IS NULL OR b.bill_type = %(bill_type)s)
   AND (%(bill_number)s::int IS NULL OR b.bill_number = %(bill_number)s)
-  AND (%(words)s::text IS NULL
-       OR b.title_search @@ {TITLE_QUERY}
-       OR EXISTS (
-           SELECT 1
-           FROM bill_titles t
-           WHERE t.bill_id = b.id
-             AND t.title_search @@ {TITLE_QUERY}
-       ))
+  AND (%(words)s::text IS NULL OR {TITLE_MATCH} OR {SUMMARY_MATCH})
 ORDER BY became_law DESC,
          voted DESC,
+         summary_only,
          CASE WHEN %(words)s::text IS NULL THEN 0
               ELSE greatest(
-                  ts_rank(b.title_search, {TITLE_QUERY}),
-                  (SELECT max(ts_rank(t.title_search, {TITLE_QUERY}))
+                  ts_rank(b.title_search, {WORDS_QUERY}),
+                  (SELECT max(ts_rank(t.title_search, {WORDS_QUERY}))
                    FROM bill_titles t
                    WHERE t.bill_id = b.id)
               )
@@ -243,13 +238,16 @@ def search_bills(
     """Return the bills a search asks for, laws first, then bills with a roll call.
 
     bill_type, bill_number and words come from read_search: a bill as Congress
-    writes it, a number alone (any bill type), or words to find in titles,
-    each matching title words that start with it. A bill matches on its
-    stored title or any title it has gone by (bill_titles), such as "One Big
-    Beautiful Bill Act" for H.R. 1, and ranks by its best-matching title.
+    writes it, a number alone (any bill type), or words to find, each matching
+    words that start with it. A bill matches on its stored title, any title it
+    has gone by (bill_titles), such as "One Big Beautiful Bill Act" for H.R. 1,
+    or any stored version of its official summary. Among laws, and then among
+    bills with a roll call, title matches come before bills found only by
+    their summary, and title matches rank by their best-matching title.
     policy_area narrows the bills to one topic. Each row says whether the
-    bill became law, whether it got a roll call, and the name it is better
-    known by, if any (known_as).
+    bill became law, whether it got a roll call, the name it is better known
+    by, if any (known_as), and whether the words were found only in its
+    summary (summary_only).
     """
     params = {
         "limit": limit,

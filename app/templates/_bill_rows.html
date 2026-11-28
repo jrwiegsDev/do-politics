@@ -11,6 +11,11 @@
   {% if bill.known_as %}
   <p class="known-as">Also known as: {{ bill.known_as }}</p>
   {% endif %}
+  {# The words searched for are in the bill's official summary but in none
+     of its titles, so the visitor can see why the bill was found. #}
+  {% if bill.summary_only %}
+  <p class="found-in-summary">Found in the official summary</p>
+  {% endif %}
   <div class="vote-detail">
     {{ bill.bill_type | bill_label(bill.bill_number) }} · {{ bill.congress | ordinal }} Congress
     {%- if bill.became_law %} · <strong>Became law</strong>{% endif %}

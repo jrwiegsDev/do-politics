@@ -376,8 +376,10 @@ a:focus-visible {
   margin: 0;
 }
 
-/* A bill's better-known name, under its official title. */
-.known-as {
+/* A bill's better-known name, under its official title, and the note that
+   a search found the bill by its summary rather than a title. */
+.known-as,
+.found-in-summary {
   margin: 0.125rem 0 0;
   color: var(--muted);
   font-size: 0.875rem;
