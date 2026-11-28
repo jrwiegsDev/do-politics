@@ -8,6 +8,11 @@
   <button type="button" class="vote-title"
           hx-get="/tiles/bills/{{ vote.bill.congress }}/{{ vote.bill.bill_type }}/{{ vote.bill.bill_number }}?member={{ bioguide_id }}"
           hx-target="#bill-tile" hx-swap="innerHTML show:top">{{ vote.bill.title }}</button>
+  {# The words searched for are in the bill's official summary but in none
+     of its titles, so the visitor can see why the vote was found. #}
+  {% if vote.bill.summary_only %}
+  <p class="found-in-summary">Found in the official summary</p>
+  {% endif %}
   {% else %}
   <div class="vote-title">{{ vote.title or vote.question }}</div>
   {% endif %}

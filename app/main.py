@@ -149,10 +149,13 @@ def member_votes(
         )
 
     categories = ALL_CATEGORIES if show == "all" else FINAL_CATEGORIES
-    return {
-        "member": member,
-        "votes": find_recent_votes(conn, bioguide_id, limit, categories),
-    }
+    votes = find_recent_votes(conn, bioguide_id, limit, categories)
+    # summary_only says why a word search found a bill. The API takes no
+    # words, so it would always be false here, and it is left off.
+    for vote in votes:
+        if vote["bill"]:
+            del vote["bill"]["summary_only"]
+    return {"member": member, "votes": votes}
 
 
 # How long a browser may reuse a photo before asking again: a day. Asking

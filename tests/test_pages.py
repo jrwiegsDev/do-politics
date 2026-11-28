@@ -14,6 +14,7 @@ from helpers import (
     add_bill,
     add_generated,
     add_members,
+    add_titles,
     add_vote,
     official,
     summary,
@@ -830,7 +831,7 @@ def test_member_tile_has_a_search_box_beside_the_topics(client, conn):
 
     assert '<label for="vote-search">Search</label>' in tile
     assert 'type="search" id="vote-search" name="q"' in tile
-    assert "Bill number or words in the title" in tile
+    assert "Bill number or words" in tile
     assert 'hx-trigger="input delay:300ms, submit"' in tile
 
 
@@ -857,6 +858,30 @@ def test_a_search_with_no_match_says_so(client, conn):
 
     assert 'class="vote"' not in rows
     assert "No votes to show." in rows
+
+
+def test_vote_rows_say_when_a_search_found_the_bill_by_its_summary(client, conn):
+    add_pat(conn)
+    add_bill(
+        conn,
+        9999,
+        title="Example Act",
+        summaries=[summary("00", date(2025, 1, 15), "Introduced", "Raises tariffs.")],
+    )
+    add_bill(conn, 8888, title="Steel Tariffs Act")
+    add_vote(conn, 1, day=5, positions={PAT: "Yea"}, issue="H R 9999")
+    add_vote(conn, 2, day=6, positions={PAT: "Yea"}, issue="H R 8888")
+
+    rows = client.get(f"/tiles/members/{PAT}/votes", params={"q": "tariffs"}).text
+
+    assert rows.count('class="vote"') == 2
+    assert (
+        rows.count('<p class="found-in-summary">Found in the official summary</p>') == 1
+    )
+    # Votes stay newest first, so the title match (the newer vote) leads, and
+    # the note sits under the summary-only bill, not the title match.
+    note = rows.index("Found in the official summary")
+    assert rows.index("Steel Tariffs Act") < rows.index("Example Act") < note
 
 
 def test_more_votes_for_a_search_keep_the_search_and_topic(client, conn):
@@ -1354,16 +1379,6 @@ def test_bill_search_finds_a_bill_by_words_by_its_name_or_by_its_number(client, 
         assert "Veterans Benefits Act" in rows, search
 
 
-def add_titles(conn, bill_number, titles):
-    """Store a made-up bill's other titles, as (title, kind) pairs."""
-    for title, kind in titles:
-        conn.execute(
-            "INSERT INTO bill_titles (bill_id, title, kind)"
-            " SELECT id, %s, %s FROM bills WHERE bill_number = %s",
-            [title, kind, bill_number],
-        )
-
-
 def test_bill_search_finds_a_bill_by_its_popular_name_and_says_so(client, conn):
     # H.R. 1 is stored under its official title; people call it something else.
     add_members(conn)
@@ -1475,6 +1490,96 @@ def test_a_bill_search_with_no_match_says_so(client, conn):
     add_bill(conn, 9999, title="Veterans Benefits Act")
 
     assert "No bills match that search." in search_rows(client, "tariffs")
+
+
+def test_bill_search_finds_a_bill_by_its_official_summary_and_says_so(client, conn):
+    add_members(conn)
+    add_bill(
+        conn,
+        9999,
+        title="Example Act",
+        summaries=[
+            summary("00", date(2025, 1, 15), "Introduced", "Raises tariffs on steel.")
+        ],
+    )
+
+    rows = search_rows(client, "tariffs")
+
+    assert "Example Act" in rows
+    assert '<p class="found-in-summary">Found in the official summary</p>' in rows
+
+
+def test_bill_search_finds_words_in_an_older_summary_version(client, conn):
+    add_members(conn)
+    add_bill(
+        conn,
+        9999,
+        title="Example Act",
+        summaries=[
+            summary("00", date(2025, 1, 15), "Introduced", "Raises tariffs on steel."),
+            summary("49", date(2025, 5, 9), "Public Law", "Changes trade rules."),
+        ],
+    )
+
+    assert "Example Act" in search_rows(client, "tariffs")
+
+
+def test_bill_search_lists_title_matches_before_summary_only_ones(client, conn):
+    # Neither is a law or got a roll call, so only where the words were found
+    # sets the order. The summary-only bill was acted on more recently, so
+    # without that rule it would come first.
+    add_members(conn)
+    add_bill(
+        conn,
+        1111,
+        title="Steel Tariffs Act",
+        summaries=[summary("00", date(2025, 1, 15), "Introduced", "About steel.")],
+    )
+    add_bill(
+        conn,
+        2222,
+        title="Example Act",
+        summaries=[summary("00", date(2025, 1, 15), "Introduced", "Raises tariffs.")],
+    )
+    conn.execute(
+        "UPDATE bills SET latest_action_on = '2025-12-01' WHERE bill_number = 2222"
+    )
+
+    rows = search_rows(client, "tariffs")
+
+    assert rows.index("Steel Tariffs Act") < rows.index("Example Act")
+    assert rows.count("Found in the official summary") == 1
+
+
+def test_bill_search_leaves_the_summary_note_off_a_title_match(client, conn):
+    # The words are in both the title and the summary; the title is reason enough.
+    add_members(conn)
+    add_bill(
+        conn,
+        9999,
+        title="Steel Tariffs Act",
+        summaries=[summary("00", date(2025, 1, 15), "Introduced", "Raises tariffs.")],
+    )
+
+    rows = search_rows(client, "tariffs")
+
+    assert "Steel Tariffs Act" in rows
+    assert "Found in the official summary" not in rows
+
+
+def test_bill_search_with_no_words_shows_no_summary_note(client, conn):
+    add_members(conn)
+    add_bill(
+        conn,
+        9999,
+        policy_area="Health",
+        summaries=[summary("00", date(2025, 1, 15), "Introduced", "Raises tariffs.")],
+    )
+
+    rows = search_rows(client, "", topic="Health")
+
+    assert "Example Act" in rows
+    assert "Found in the official summary" not in rows
 
 
 @pytest.mark.parametrize("search", ["", "   "])

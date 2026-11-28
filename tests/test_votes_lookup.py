@@ -2,7 +2,7 @@
 
 from datetime import date
 
-from helpers import add_bill, add_members, add_vote, summary
+from helpers import add_bill, add_members, add_titles, add_vote, summary
 
 from app.votes import (
     ALL_CATEGORIES,
@@ -113,6 +113,7 @@ def test_a_vote_on_a_stored_bill_carries_the_bill(conn):
         "title": "Example Act",
         "policy_area": "Energy",
         "source_url": "https://example.test/bill/9999",
+        "summary_only": False,
     }
 
 
@@ -250,7 +251,7 @@ def test_a_minus_sign_leaves_out_a_word_and_quotes_keep_a_phrase(conn):
     assert rolls(find_recent_votes(conn, PAT, words='"water tax"')) == [2]
 
 
-def test_words_search_only_the_title_not_the_summaries(conn):
+def test_words_find_bills_by_their_official_summary_and_say_so(conn):
     add_members(conn)
     add_bill(
         conn,
@@ -260,7 +261,39 @@ def test_words_search_only_the_title_not_the_summaries(conn):
     )
     add_vote(conn, 1, day=5, positions={PAT: "Yea"})
 
-    assert rolls(find_recent_votes(conn, PAT, words="tariffs")) == []
+    votes = find_recent_votes(conn, PAT, words="tariffs")
+
+    assert rolls(votes) == [1]
+    assert votes[0]["bill"]["summary_only"] is True
+
+
+def test_words_in_the_title_and_the_summary_are_a_title_match(conn):
+    add_members(conn)
+    add_bill(
+        conn,
+        9999,
+        title="Steel Tariffs Act",
+        summaries=[summary("00", date(2025, 1, 15), "Introduced", "About tariffs.")],
+    )
+    add_vote(conn, 1, day=5, positions={PAT: "Yea"})
+
+    votes = find_recent_votes(conn, PAT, words="tariffs")
+
+    assert rolls(votes) == [1]
+    assert votes[0]["bill"]["summary_only"] is False
+
+
+def test_words_find_bills_by_any_title_they_have_gone_by(conn):
+    # H.R. 1 is stored under its official title; people call it something else.
+    add_members(conn)
+    add_bill(conn, 1, title="An act to provide for reconciliation.")
+    add_titles(conn, 1, [("One Big Beautiful Bill Act", "popular")])
+    add_vote(conn, 1, day=5, positions={PAT: "Yea"}, issue="H R 1")
+
+    votes = find_recent_votes(conn, PAT, words="big beautiful bill")
+
+    assert rolls(votes) == [1]
+    assert votes[0]["bill"]["summary_only"] is False
 
 
 def test_words_leave_out_votes_with_no_stored_bill(conn):
