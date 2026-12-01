@@ -73,7 +73,10 @@ projects:
                   name: dopolitics-db
                   property: connectionString
 
-          # New roll calls from the House Clerk and the Senate, daily.
+          # New roll calls from the House Clerk and the Senate, daily. The
+          # Senate loads even when the House fails, and the run still fails
+          # (and sends the failure email) if either chamber did: the House's
+          # exit status is kept in $house, and a Senate success exits with it.
           - type: cron
             name: load-votes
             runtime: python
@@ -82,7 +85,7 @@ projects:
             autoDeployTrigger: checksPass
             schedule: "0 9 * * *"
             buildCommand: uv sync --frozen --no-dev
-            startCommand: uv run --no-sync python -m ingest.votes --chamber house && uv run --no-sync python -m ingest.votes --chamber senate
+            startCommand: uv run --no-sync python -m ingest.votes --chamber house; house=$?; uv run --no-sync python -m ingest.votes --chamber senate && exit $house
             envVars:
               - key: DATABASE_URL
                 fromDatabase:
