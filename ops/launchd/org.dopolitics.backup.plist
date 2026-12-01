@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The monthly backup (scripts/backup.py), at 10:00 on the 4th of each month.
+  launchd runs it when the Mac wakes if it was asleep then; a Mac that was
+  shut down skips that month. Install and test: docs/operations.md,
+  "Monthly backup".
+
+  zsh -l loads the login profile, so uv, render and docker are on the PATH,
+  and $HOME is filled in by the shell, since launchd does not expand it.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>org.dopolitics.backup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>-lc</string>
+    <string>cd "$HOME/Projects/do-politics" &amp;&amp; uv run --env-file .env python -m scripts.backup &gt;&gt; "$HOME/Library/Logs/dopolitics-backup.log" 2&gt;&amp;1</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Day</key>
+    <integer>4</integer>
+    <key>Hour</key>
+    <integer>10</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+</dict>
+</plist>

@@ -67,7 +67,44 @@ Two layers, chosen on 2026-11-14:
 
 The review decisions are the one thing in the database that cannot be rebuilt from public sources, which is what the export protects.
 
-Done first on 2026-11-16 (`2026-11-16T21_10Z.dir.tar.gz`, 132 MB); repeat in the first week of each month.
+Done first by hand on 2026-11-16 (`2026-11-16T21_10Z.dir.tar.gz`, 132 MB). `scripts/backup.py` made December's on 2026-12-01 (`2026-12-01T22_49Z.dir.tar.gz`, 143 MB; every table matched production). From then on it runs by itself on the 4th of each month at 10:00, the day after the 3rd, when a new Congress is sworn in every other January.
+
+### The automatic monthly backup
+
+`scripts/backup.py` does everything below in one run, started by launchd (macOS's scheduler for background jobs) from `ops/launchd/org.dopolitics.backup.plist`:
+
+1. Asks the Render API to export `dopolitics-db`, and waits for it (a few minutes).
+2. Downloads it into `~/Backups/dopolitics`.
+3. Starts Docker Desktop if it isn't running, restores the export into a scratch database, and compares every table's row count with production over `render ssh`, as in [Check that it restores](#check-that-it-restores).
+4. Drops the scratch database and shows a notification: saved and matching, saved with counts that differ, or failed (keeping the export if it was downloaded).
+
+Everything it prints goes to `~/Library/Logs/dopolitics-backup.log`. If the Mac is asleep at 10:00 on the 4th, launchd runs it when the Mac wakes; if the Mac was shut down, that month is skipped, so run it by hand (below).
+
+**One-time setup.** The Render API key never goes in a file or in this repo: it lives in the Mac's login Keychain.
+
+1. Render Dashboard: **Account Settings**, **API Keys**, **Create API key** for **My Workspace**, named for this Mac, such as "dopolitics backup (MacBook)". Turn on **Postgres** only, and inside it set **Postgres instances** to **Read** (to find `dopolitics-db` by name), leave **Postgres credentials and connection details** at **—** (the script never connects to the database), and set **Postgres exports and backups** to **Read & write** (write starts an export, read lists and downloads it). Leave every other permission off.
+2. In Terminal (it asks for the key, so it needs a real terminal), from any folder:
+
+   ```
+   security add-generic-password -s dopolitics-render-api -a "$USER" -w
+   ```
+
+   Paste the key at both prompts. Nothing is shown as you paste.
+3. From `~/Projects/do-politics`, since the paths are the project's:
+
+   ```
+   cp ops/launchd/org.dopolitics.backup.plist ~/Library/LaunchAgents/
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.dopolitics.backup.plist
+   launchctl print gui/$(id -u)/org.dopolitics.backup | head -20
+   ```
+
+   The last line shows the job loaded, with its next run under "calendar interval". After changing the plist, run `launchctl bootout gui/$(id -u)/org.dopolitics.backup` and copy and bootstrap it again.
+
+**Run it now** (the first time, or a month the Mac was off): `launchctl kickstart gui/$(id -u)/org.dopolitics.backup` runs it exactly as the schedule does, and `tail -f ~/Library/Logs/dopolitics-backup.log` follows it (Ctrl+C stops following; the backup carries on). Or run it in the foreground from the project folder: `uv run --env-file .env python -m scripts.backup`.
+
+**When it reports counts that differ:** rows written between the export and the count, such as a review decision made while it ran, explain a small difference in `generated_summaries` or `ingestion_runs`. Anything else means the export or the restore is wrong: make one by hand (below) and check it.
+
+The steps below are what the script automates, for doing it by hand.
 
 ### Make the export
 
