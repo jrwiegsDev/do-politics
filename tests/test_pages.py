@@ -14,6 +14,7 @@ from helpers import (
     add_bill,
     add_generated,
     add_members,
+    add_terms,
     add_titles,
     add_vote,
     official,
@@ -518,18 +519,6 @@ def add_pat(conn):
     add(conn, seated(PAT_IN_OFFICE))
 
 
-def add_terms(conn, *terms):
-    """Store Pat's terms, oldest first, each a (chamber, starts_on, ends_on) tuple."""
-    for position, (chamber, starts_on, ends_on) in enumerate(terms):
-        district = 13 if chamber == "house" else None
-        conn.execute(
-            "INSERT INTO official_terms (bioguide_id, position, chamber, state,"
-            " district, party, starts_on, ends_on) VALUES"
-            " (%s, %s, %s, 'IL', %s, 'Democrat', %s, %s)",
-            [PAT, position, chamber, district, starts_on, ends_on],
-        )
-
-
 def test_each_official_in_the_tile_opens_their_member_tile(client, conn, monkeypatch):
     add(conn, seated(SENATOR_A), seated(REP_13))
     geocode_to(monkeypatch, CAPITOL)
@@ -587,7 +576,7 @@ def test_member_tile_shows_a_finished_year_s_pay_with_the_salary_in_a_tooltip(
     client, conn
 ):
     add_pat(conn)
-    add_terms(conn, ("house", "2025-01-03", "2027-01-03"))
+    add_terms(conn, PAT, ("house", "2025-01-03", "2027-01-03"))
     add_vote(conn, 1, day=5, positions={PAT: "Yea"}, session=1)
     add_vote(conn, 2, day=6, positions={PAT: "Yea"}, session=1)
 
@@ -609,6 +598,7 @@ def test_member_tile_pays_a_re_elected_member_for_the_years_before_the_new_term(
     add(conn, seated(PAT_IN_OFFICE) | {"term_start": date(2027, 1, 3)})
     add_terms(
         conn,
+        PAT,
         ("house", "2025-01-03", "2027-01-03"),
         ("house", "2027-01-03", "2029-01-03"),
     )
@@ -638,6 +628,7 @@ def test_member_tile_pays_a_member_who_changed_chambers_for_their_house_years(
     )
     add_terms(
         conn,
+        PAT,
         ("house", "2025-01-03", "2026-11-30"),
         ("senate", "2026-11-30", "2027-01-03"),
     )
@@ -654,7 +645,7 @@ def test_member_tile_pays_a_member_who_changed_chambers_for_their_house_years(
 def test_member_tile_pays_a_leader_more(client, conn):
     add_members(conn)
     add(conn, seated(PAT_IN_OFFICE) | {"leadership_titles": ["Speaker of the House"]})
-    add_terms(conn, ("house", "2025-01-03", "2027-01-03"))
+    add_terms(conn, PAT, ("house", "2025-01-03", "2027-01-03"))
     add_vote(conn, 1, day=5, positions={PAT: "Yea"}, session=1)
 
     tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
@@ -692,6 +683,7 @@ def test_member_tile_says_how_long_the_member_has_served(client, conn):
     add_pat(conn)
     add_terms(
         conn,
+        PAT,
         ("house", "2021-01-03", "2023-01-03"),
         ("house", "2023-01-03", "2025-01-03"),
         ("house", "2025-01-03", "2027-01-03"),

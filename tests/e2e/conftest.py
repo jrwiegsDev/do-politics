@@ -28,6 +28,7 @@ from helpers import (
     add_bill,
     add_members,
     add_photo,
+    add_terms,
     add_vote,
     summary,
 )
@@ -115,6 +116,11 @@ def illinois_officials(committing_conn):
         }
         committing_conn.execute(UPSERT_MEMBER_SQL, member)
         add(committing_conn, row | {"term_end": date(2099, 1, 3)})
+        add_terms(
+            committing_conn,
+            row["bioguide_id"],
+            (row["chamber"], row["term_start"], date(2099, 1, 3)),
+        )
 
     add_photo(committing_conn, REP_13["bioguide_id"])
     add_bill(

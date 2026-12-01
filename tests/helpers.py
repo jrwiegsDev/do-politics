@@ -48,6 +48,22 @@ def add(conn, *rows):
         conn.execute(UPSERT_SQL, row)
 
 
+def add_terms(conn, bioguide_id, *terms):
+    """Store an official's terms, oldest first, each a (chamber, starts_on, ends_on) tuple.
+
+    The officials loader stores every sitting member's terms, and their pay
+    is worked out from them. A House term is for Illinois's 13th district.
+    """
+    for position, (chamber, starts_on, ends_on) in enumerate(terms):
+        district = 13 if chamber == "house" else None
+        conn.execute(
+            "INSERT INTO official_terms (bioguide_id, position, chamber, state,"
+            " district, party, starts_on, ends_on) VALUES"
+            " (%s, %s, %s, 'IL', %s, 'Democrat', %s, %s)",
+            [bioguide_id, position, chamber, district, starts_on, ends_on],
+        )
+
+
 def names(officials):
     """Return just the names, in the order the lookup gave them."""
     return [o["name"] for o in officials]
