@@ -302,6 +302,44 @@ def test_load_stops_after_the_limit(committing_conn, monkeypatch, no_pause):
     assert stored(committing_conn, REP) is None
 
 
+def test_missing_only_asks_only_about_members_with_no_photo_stored(
+    committing_conn, monkeypatch, no_pause
+):
+    add_seated(committing_conn, SENATOR, REP)
+    add_photo(committing_conn, SENATOR)
+    committing_conn.commit()
+    asked = []
+
+    def find(bioguide_id):
+        asked.append(bioguide_id)
+        return to_row(bioguide_id, JPEG, "unitedstates", "https://example.test", None)
+
+    monkeypatch.setattr(photos, "find_photo", find)
+
+    saved, unchanged, missing = load(committing_conn, missing_only=True)
+
+    assert asked == [REP]
+    assert (saved, unchanged, missing) == (1, 0, [])
+    assert stored(committing_conn, REP) is not None
+
+
+def test_missing_only_with_every_photo_stored_asks_about_nobody(
+    committing_conn, monkeypatch, no_pause
+):
+    add_seated(committing_conn, SENATOR, REP)
+    add_photo(committing_conn, SENATOR)
+    add_photo(committing_conn, REP)
+    committing_conn.commit()
+
+    def find(bioguide_id):
+        raise AssertionError(f"asked about {bioguide_id}")
+
+    monkeypatch.setattr(photos, "find_photo", find)
+
+    assert load(committing_conn, missing_only=True) == (0, 0, [])
+    assert last_run(committing_conn)["status"] == "succeeded"
+
+
 def test_a_failed_download_fails_the_run_and_keeps_the_photos_saved_before_it(
     committing_conn, monkeypatch, no_pause
 ):

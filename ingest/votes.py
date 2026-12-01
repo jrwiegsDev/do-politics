@@ -210,6 +210,21 @@ def parse_house(root: ET.Element, source_url: str) -> tuple[dict, list[dict]]:
     return vote, positions
 
 
+def senator(lis_id: str, bioguide_by_lis: dict[str, str]) -> str:
+    """Return the Bioguide ID for a senator's Senate (LIS) ID.
+
+    A senator sworn in before congress-legislators lists their Senate ID is
+    not in members yet, and the members job adds them once it does.
+    """
+    try:
+        return bioguide_by_lis[lis_id]
+    except KeyError:
+        raise ValueError(
+            f"Senate ID {lis_id} is not in members yet; load-members-and-officials"
+            " adds it once congress-legislators lists it"
+        ) from None
+
+
 def parse_senate(
     root: ET.Element, source_url: str, bioguide_by_lis: dict[str, str]
 ) -> tuple[dict, list[dict]]:
@@ -236,7 +251,9 @@ def parse_senate(
     for member in root.iter("member"):
         positions.append(
             {
-                "bioguide_id": bioguide_by_lis[required_text(member, "lis_member_id")],
+                "bioguide_id": senator(
+                    required_text(member, "lis_member_id"), bioguide_by_lis
+                ),
                 "position": member.findtext("vote_cast"),
                 "party": member.findtext("party"),
                 "state": member.findtext("state"),

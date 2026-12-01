@@ -218,8 +218,10 @@ def test_senate_positions_are_translated_to_bioguide_ids():
     ]
 
 
-def test_senate_id_that_cannot_be_translated_is_refused():
-    with pytest.raises(KeyError):
+def test_senate_id_that_cannot_be_translated_is_refused_naming_the_id():
+    # S901 is in the vote but not in members, as for a senator sworn in
+    # before congress-legislators lists their Senate ID.
+    with pytest.raises(ValueError, match=r"Senate ID S901 is not in members yet"):
         parse_senate(senate(), "https://example.test/vote7.xml", {"S900": "T000001"})
 
 

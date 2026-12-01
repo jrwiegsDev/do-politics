@@ -130,7 +130,9 @@ def test_a_photos_run_lists_the_members_with_no_photo_under_a_heading(
     monkeypatch.setattr("sys.argv", ["ingest.photos"])
     monkeypatch.setattr(photos, "connect", nullcontext)
     monkeypatch.setattr(
-        photos, "load", lambda conn, limit: (1, 530, ["A000001", "B000002"])
+        photos,
+        "load",
+        lambda conn, limit, missing_only: (1, 530, ["A000001", "B000002"]),
     )
 
     photos.main()
@@ -141,3 +143,24 @@ def test_a_photos_run_lists_the_members_with_no_photo_under_a_heading(
         "  A000001\n"
         "  B000002\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("argv", "missing_only"), [([], False), (["--missing-only"], True)]
+)
+def test_a_photos_run_checks_everyone_unless_told_missing_only(
+    monkeypatch, argv, missing_only
+):
+    asked = {}
+
+    def load(conn, limit, missing_only):
+        asked["missing_only"] = missing_only
+        return (0, 0, [])
+
+    monkeypatch.setattr("sys.argv", ["ingest.photos", *argv])
+    monkeypatch.setattr(photos, "connect", nullcontext)
+    monkeypatch.setattr(photos, "load", load)
+
+    photos.main()
+
+    assert asked == {"missing_only": missing_only}

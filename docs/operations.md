@@ -1,6 +1,6 @@
 # Operations
 
-The routines for running DoPolitics in production: reviewing generated summaries, the monthly backup and its restore check, recovering the database, and fixing a summary job whose Anthropic key is rejected. Each command says which folder to run it from and why.
+The routines for running DoPolitics in production: reviewing generated summaries, the monthly backup and its restore check, recovering the database, fixing failed jobs, and the day a new Congress is sworn in. Each command says which folder to run it from and why.
 
 The production database, `dopolitics-db`, has an empty IP allow list: nothing on the internet can connect to it, a laptop included. Anything that reads or writes it runs inside Render, which is why review happens over SSH into the web service.
 
@@ -227,3 +227,48 @@ So this failure means a bill that changed more than a day ago still disagrees wi
    ```
 
 2. If the count and the list now agree, Congress.gov caught up; the next run saves the bill. If the list's own `pagination` count is higher than what was sent, the paging in `read_actions` is at fault: fix that first. If they still disagree a day or more after `updateDate`, it is Congress.gov's data: leave it, and it is named in every run's failure until they fix it.
+
+## When load-votes fails on a member who isn't stored yet
+
+`load-votes` shows **Failed run**, and its **Logs** end with one of:
+
+```
+psycopg.errors.ForeignKeyViolation: insert or update on table "vote_positions" violates foreign key constraint "vote_positions_bioguide_id_fkey"
+DETAIL:  Key (bioguide_id)=(T000493) is not present in table "members".
+```
+
+```
+ValueError: Senate ID S433 is not in members yet; load-members-and-officials adds it once congress-legislators lists it
+```
+
+A member voted before the `members` table had them: they were sworn in after that night's members run, or congress-legislators had not listed them, or their Senate ID, yet. On 2026-12-01 Rep. Mark Tedford (`T000493`) voted on the day he was sworn in, when the members job still ran only on Sundays.
+
+Nothing is lost. The vote that failed was rolled back, the votes saved before it are kept, and the next run carries on from it. The other chamber still loads.
+
+1. Check whether congress-legislators lists the member now, with the ID from the error (`T000493` here, or the Senate ID as `"lis": "S433"`). From any folder:
+
+   ```
+   curl -s https://unitedstates.github.io/congress-legislators/legislators-current.json | grep -o '"bioguide": *"T000493"'
+   ```
+
+   It prints the ID if they are listed, and nothing if not.
+2. If they are listed, leave it for the next night (the members job runs at 08:00 UTC, an hour before `load-votes`), or catch up now: open `load-members-and-officials` and click **Trigger Run**, wait for it to finish, then do the same for `load-votes`.
+3. If they are not listed yet, wait. Each night's run fails the same way, with the email, until the [project's commits](https://github.com/unitedstates/congress-legislators/commits/main) add them, usually within a day.
+
+## January 3, 2027: a new Congress
+
+The 119th Congress ends and the 120th is sworn in at noon Eastern. Most of it happens by itself:
+
+- The loaders work out the Congress and session from the date: `load-votes` moves to the 120th's first session and still checks the 119th's last, and `load-bills` adds the 120th's bills.
+- The district lookup switches to the 120th's maps, already loaded, which take effect that day.
+- Members whose terms end that day drop out of the officials tile, and the members job deletes them once congress-legislators moves them to its historical file.
+- Re-elected members keep their pay for 2025 and 2026, worked out from their past terms.
+
+New members appear only once congress-legislators lists them and the members job has run. That job runs at 08:00 UTC (2 a.m. Central), so without a hand run their seats can look vacant for most of a day. The House's first roll calls, the quorum call and the vote for Speaker, name every new member.
+
+On the day, once the swearing-in is done:
+
+1. Check the [congress-legislators commits](https://github.com/unitedstates/congress-legislators/commits/main) for one adding the new members.
+2. Open `load-members-and-officials` and click **Trigger Run**. It loads members, then officials, then a photo of each new member (`--missing-only`). Its **Logs** end with how many photos were saved and which members no source has a photo of yet; those are tried again each night.
+3. When it finishes, open `load-votes` and click **Trigger Run**. If it fails on a member who isn't stored yet, see the section above.
+4. On dopolitics.org, look up an address whose representative is new and open their tile, then open a re-elected member's tile and check it shows attendance and pay for 2025 and 2026.

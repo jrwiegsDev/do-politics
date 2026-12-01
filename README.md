@@ -145,8 +145,8 @@ The site runs on [Render](https://render.com), described in `render.yaml` (a Ren
 | `dopolitics-db` (Postgres 18, 1 GB RAM, 5 GB disk) | Reachable only from Render's private network: its IP allow list is empty. |
 | `load-votes`, `load-bills` | Daily new roll calls, then every bill of the 119th Congress onward that is new or changed (at most 8,000 a run), starting with any bill a new vote names. |
 | `draft-new-summaries`, `revise-summaries` | Daily drafts for new bills and bills that moved to a newer stage (at most 20; only bills with a roll call or that became law), and rewrites: approved summaries whose note asks for a change, and rejected ones. Each within $5 of worst-case cost, sending what fits. |
-| `load-members-and-officials` | Daily, an hour before `load-votes`, so a member sworn in midweek is stored before their first vote. A vote naming someone not in `members` can't be saved. |
-| `load-photos` | Monthly. |
+| `load-members-and-officials` | Daily, an hour before `load-votes`, so a member sworn in midweek is stored before their first vote. A vote naming someone not in `members` can't be saved. Then a photo of any sitting member who has none yet (`ingest.photos --missing-only`). |
+| `load-photos` | Monthly: every sitting member's photo checked again, to pick up a changed one. |
 
 Each service gets only the secrets it uses: the web app has only the database URL, and the Congress.gov and Claude API keys sit in two environment groups attached only to the jobs that call those APIs. Their values are entered in the Render Dashboard and never appear in the file. Cron schedules are in UTC, at hours that are overnight in every US time zone.
 
@@ -248,6 +248,8 @@ The `member_photos` table (`migrations/versions/0008_member_photos.py`) holds on
 ```
 uv run --env-file .env python -m ingest.photos
 ```
+
+`--missing-only` looks only for sitting members with no photo stored yet. The nightly members job runs it, so a member sworn in today has a photo tomorrow instead of on the 1st of next month, and most nights it asks about nobody. A member no source has a photo of is asked about again each night until one does.
 
 [unitedstates/images](https://github.com/unitedstates/images) is asked first: its photos are public domain, 225 by 275 pixels, and named by Bioguide ID. When it has none, usually for a member who arrived in a special election, the member's record on the Congress.gov API supplies one, with a credit such as "Courtesy U.S. Senate Historical Office" that the member tile shows under the photo. A member neither source has gets a plain silhouette. Every download must start like a JPEG and be under 1 MB, and the table checks the size again.
 
