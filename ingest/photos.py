@@ -8,6 +8,7 @@ CONGRESS_API_KEY.
 Usage:
     uv run --env-file .env python -m ingest.photos
     uv run --env-file .env python -m ingest.photos --limit 3
+    uv run --env-file .env python -m ingest.photos --missing-only
 
 The photos are kept in the database rather than in a folder, because a
 Render server's disk is replaced on every deploy.
@@ -46,6 +47,15 @@ MAX_BYTES = 1_000_000
 
 SITTING_MEMBERS_SQL = """
 SELECT bioguide_id FROM officials ORDER BY bioguide_id;
+"""
+
+# Sitting members with no photo stored yet, such as one sworn in today.
+MISSING_PHOTOS_SQL = """
+SELECT bioguide_id
+FROM officials
+LEFT JOIN member_photos AS p USING (bioguide_id)
+WHERE p.bioguide_id IS NULL
+ORDER BY bioguide_id;
 """
 
 # A photo is rewritten only when its image or its credit has changed, so
@@ -145,16 +155,21 @@ def find_photo(bioguide_id: str) -> dict | None:
     return to_row(bioguide_id, image, "congress.gov", url, credit)
 
 
-def load(conn, limit: int | None = None) -> tuple[int, int, list[str]]:
+def load(
+    conn, limit: int | None = None, missing_only: bool = False
+) -> tuple[int, int, list[str]]:
     """Load a photo for every sitting member, as one recorded run.
 
-    Returns how many photos were new or changed, how many were already
-    stored as they are, and the members no source has a photo of. Each photo
-    is committed as soon as it is saved, so a run that fails partway keeps
-    the photos already saved.
+    missing_only looks only for members with no photo stored, so a new
+    member's photo can load the night they arrive without checking all of
+    Congress again. Returns how many photos were new or changed, how many
+    were already stored as they are, and the members no source has a photo
+    of. Each photo is committed as soon as it is saved, so a run that fails
+    partway keeps the photos already saved.
     """
     with record_run(conn, JOB, SOURCE) as run:
-        sitting = [row[0] for row in conn.execute(SITTING_MEMBERS_SQL)]
+        members_sql = MISSING_PHOTOS_SQL if missing_only else SITTING_MEMBERS_SQL
+        sitting = [row[0] for row in conn.execute(members_sql)]
         unchanged = 0
         missing = []
 
@@ -182,10 +197,15 @@ def main() -> None:
     configure_logging()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--limit", type=int, help="stop after this many members")
+    parser.add_argument(
+        "--missing-only",
+        action="store_true",
+        help="look only for sitting members with no photo stored yet",
+    )
     args = parser.parse_args()
 
     with connect() as conn:
-        saved, unchanged, missing = load(conn, args.limit)
+        saved, unchanged, missing = load(conn, args.limit, args.missing_only)
     print(f"{counted(saved, 'photo')} new or changed, {unchanged} unchanged")
     print_list(f"{counted(len(missing), 'member')} with no photo found:", missing)
 

@@ -156,9 +156,12 @@ projects:
               - fromGroup: anthropic-api
 
           # Everyone who has served in Congress, then who holds each seat now,
-          # daily, an hour before load-votes. A vote or a bill that names a
-          # member not in the members table can't be saved, so a member sworn
-          # in midweek must be loaded before their first vote is.
+          # then a photo of any sitting member who has none yet, daily, an
+          # hour before load-votes. A vote or a bill that names a member not
+          # in the members table can't be saved, so a member sworn in midweek
+          # must be loaded before their first vote is. The photo step needs
+          # the Congress.gov key: a new member is often on Congress.gov
+          # before unitedstates/images has their photo.
           - type: cron
             name: load-members-and-officials
             runtime: python
@@ -167,14 +170,17 @@ projects:
             autoDeployTrigger: checksPass
             schedule: "0 8 * * *"
             buildCommand: uv sync --frozen --no-dev
-            startCommand: uv run --no-sync python -m ingest.members && uv run --no-sync python -m ingest.officials
+            startCommand: uv run --no-sync python -m ingest.members && uv run --no-sync python -m ingest.officials && uv run --no-sync python -m ingest.photos --missing-only
             envVars:
               - key: DATABASE_URL
                 fromDatabase:
                   name: dopolitics-db
                   property: connectionString
+              - fromGroup: congress-api
 
-          # Members' photos, monthly on the 1st.
+          # Every sitting member's photo checked again, monthly on the 1st,
+          # to pick up a changed photo; new members' photos load nightly with
+          # load-members-and-officials.
           - type: cron
             name: load-photos
             runtime: python
