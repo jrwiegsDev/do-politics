@@ -153,14 +153,16 @@ projects:
               - fromGroup: anthropic-api
 
           # Everyone who has served in Congress, then who holds each seat now,
-          # weekly on Sunday. Run it by hand too right after January 3.
+          # daily, an hour before load-votes. A vote or a bill that names a
+          # member not in the members table can't be saved, so a member sworn
+          # in midweek must be loaded before their first vote is.
           - type: cron
             name: load-members-and-officials
             runtime: python
             plan: 0.5c-512mb
             region: ohio
             autoDeployTrigger: checksPass
-            schedule: "0 8 * * 0"
+            schedule: "0 8 * * *"
             buildCommand: uv sync --frozen --no-dev
             startCommand: uv run --no-sync python -m ingest.members && uv run --no-sync python -m ingest.officials
             envVars:
