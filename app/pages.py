@@ -304,15 +304,16 @@ def member_tile(request: Request, conn: Conn, bioguide_id: BioguideId) -> HTMLRe
 
     # The member's current leadership roles set the pay for every year shown.
     yearly = salary(official["leadership_titles"])
+    terms = find_terms(conn, bioguide_id)
     today = today_in_washington()
     attendance = [
-        pay_for_session(row, yearly, official["term_start"], today)
+        pay_for_session(row, yearly, terms, today)
         for row in find_attendance(conn, bioguide_id)
     ]
     context = vote_page(conn, bioguide_id, topic=None, offset=0) | {
         "official": official,
         "attendance": attendance,
-        "service": service_lines(find_terms(conn, bioguide_id)),
+        "service": service_lines(terms),
         "salary": yearly,
         "topics": find_policy_areas(conn, bioguide_id),
         "pay_source_url": PAY_SOURCE_URL,
