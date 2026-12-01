@@ -14,6 +14,7 @@ from helpers import (
     add_bill,
     add_generated,
     add_members,
+    add_terms,
     add_titles,
     add_vote,
     official,
@@ -575,6 +576,7 @@ def test_member_tile_shows_a_finished_year_s_pay_with_the_salary_in_a_tooltip(
     client, conn
 ):
     add_pat(conn)
+    add_terms(conn, PAT, ("house", "2025-01-03", "2027-01-03"))
     add_vote(conn, 1, day=5, positions={PAT: "Yea"}, session=1)
     add_vote(conn, 2, day=6, positions={PAT: "Yea"}, session=1)
 
@@ -588,9 +590,62 @@ def test_member_tile_shows_a_finished_year_s_pay_with_the_salary_in_a_tooltip(
     assert 'id="votes-T000001-2025">2 of 2 votes</span>' in tile
 
 
+def test_member_tile_pays_a_re_elected_member_for_the_years_before_the_new_term(
+    client, conn
+):
+    # As the tile will be on January 3, 2027, when Pat's next term begins.
+    add_members(conn)
+    add(conn, seated(PAT_IN_OFFICE) | {"term_start": date(2027, 1, 3)})
+    add_terms(
+        conn,
+        PAT,
+        ("house", "2025-01-03", "2027-01-03"),
+        ("house", "2027-01-03", "2029-01-03"),
+    )
+    add_vote(conn, 1, day=5, positions={PAT: "Yea"}, session=1)
+    add_vote(conn, 2, day=6, positions={PAT: "Yea"}, session=1)
+
+    tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
+
+    assert (
+        'aria-describedby="salary-T000001-2025">$87,000 per day voted</button>' in tile
+    )
+
+
+def test_member_tile_pays_a_member_who_changed_chambers_for_their_house_years(
+    client, conn
+):
+    # Sworn into the Senate on November 30, 2026, straight from the House.
+    add_members(conn)
+    add(
+        conn,
+        seated(PAT_IN_OFFICE)
+        | {
+            "chamber": "senate",
+            "district_code": None,
+            "term_start": date(2026, 11, 30),
+        },
+    )
+    add_terms(
+        conn,
+        PAT,
+        ("house", "2025-01-03", "2026-11-30"),
+        ("senate", "2026-11-30", "2027-01-03"),
+    )
+    add_vote(conn, 1, day=5, positions={PAT: "Yea"}, session=1)
+    add_vote(conn, 2, day=6, positions={PAT: "Yea"}, session=1)
+
+    tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
+
+    assert (
+        'aria-describedby="salary-T000001-2025">$87,000 per day voted</button>' in tile
+    )
+
+
 def test_member_tile_pays_a_leader_more(client, conn):
     add_members(conn)
     add(conn, seated(PAT_IN_OFFICE) | {"leadership_titles": ["Speaker of the House"]})
+    add_terms(conn, PAT, ("house", "2025-01-03", "2027-01-03"))
     add_vote(conn, 1, day=5, positions={PAT: "Yea"}, session=1)
 
     tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
@@ -626,19 +681,13 @@ def test_member_tile_has_one_year_pill_per_year_with_the_newest_chosen(client, c
 
 def test_member_tile_says_how_long_the_member_has_served(client, conn):
     add_pat(conn)
-    for position, (start, end) in enumerate(
-        [
-            ("2021-01-03", "2023-01-03"),
-            ("2023-01-03", "2025-01-03"),
-            ("2025-01-03", "2027-01-03"),
-        ]
-    ):
-        conn.execute(
-            "INSERT INTO official_terms (bioguide_id, position, chamber, state,"
-            " district, party, starts_on, ends_on) VALUES"
-            " (%s, %s, 'house', 'IL', 13, 'Democrat', %s, %s)",
-            [PAT, position, start, end],
-        )
+    add_terms(
+        conn,
+        PAT,
+        ("house", "2021-01-03", "2023-01-03"),
+        ("house", "2023-01-03", "2025-01-03"),
+        ("house", "2025-01-03", "2027-01-03"),
+    )
 
     tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
 
