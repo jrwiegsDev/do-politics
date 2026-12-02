@@ -41,7 +41,9 @@ def test_bill_comes_back_with_its_sponsors_name(conn):
         "summaries": [],
         "generated": None,
         "votes": [],
-        "actions": [],
+        "actions": [
+            {"acted_on": date(2025, 1, 15), "action_text": "Introduced in House"}
+        ],
     }
 
 
@@ -386,7 +388,7 @@ VOICE_VOTE = action(3, date(2025, 3, 2), "Passed/agreed to in House: By voice vo
 
 def test_a_bill_with_no_stored_actions_has_none(conn):
     add_members(conn)
-    add_bill(conn)
+    add_bill(conn, actions=[])
 
     assert stored(conn)["actions"] == []
 
