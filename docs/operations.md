@@ -292,6 +292,26 @@ Nothing is lost. The vote that failed was rolled back, the votes saved before it
 2. If they are listed, leave it for the next night (the members job runs at 08:00 UTC, an hour before `load-votes`), or catch up now: open `load-members-and-officials` and click **Trigger Run**, wait for it to finish, then do the same for `load-votes`.
 3. If they are not listed yet, wait. Each night's run fails the same way, with the email, until the [project's commits](https://github.com/unitedstates/congress-legislators/commits/main) add them, usually within a day.
 
+## When load-votes fails on a vote that is still not posted
+
+`load-votes` shows **Failed run**, and its **Logs** end with one of:
+
+```
+ingest.votes.VoteNotPosted: Senate vote 284, held 2026-12-02, is still not posted: https://www.senate.gov/legislative/LIS/roll_call_votes/vote1192/vote_119_2_00284.xml
+```
+
+```
+ingest.votes.VoteNotPosted: House roll call 334 is still not posted, though roll call 335 was held 2026-12-02: https://clerk.house.gov/evs/2026/roll334.xml
+```
+
+A chamber held the vote more than three days ago and its page is still not up. A vote that is only late gets three days, and ends each run quietly with a line such as `Senate vote 284, held 2026-12-02, is not posted yet; the next run tries again`. So this is rare, and the loader cannot get past it on its own: it loads votes in order, and every vote after this one waits behind it.
+
+Nothing is lost. The votes saved before it are kept, the other chamber still loads, and each night tries again.
+
+1. Open the address from the error in a browser. The Senate redirects a missing vote to a "roll call vote not available" page; the House Clerk shows `Error sanitizing file`.
+2. If the page is up now, leave it for the next night, or open `load-votes` and click **Trigger Run** to catch up now.
+3. If it is still missing, check the chamber's own list of votes ([Senate](https://www.senate.gov/legislative/votes_new.htm), [House](https://clerk.house.gov/Votes)) to see whether the vote is shown there. Each night fails the same way, with the email, until the chamber posts it. If it stays missing for a week, write to the chamber's webmaster with the address.
+
 ## January 3, 2027: a new Congress
 
 The 119th Congress ends and the 120th is sworn in at noon Eastern. Most of it happens by itself:

@@ -14,6 +14,7 @@ from helpers import add_members, last_run
 from ingest.votes import (
     EASTERN,
     NotPublished,
+    VoteNotPosted,
     check_belongs,
     house_url,
     house_votes,
@@ -91,12 +92,16 @@ SENATE_XML = """
 </roll_call_vote>
 """
 
+# The list gives each vote's day and month, and the session's year once.
 SENATE_MENU_XML = """
 <vote_summary>
+  <congress>119</congress>
+  <session>2</session>
+  <congress_year>2026</congress_year>
   <votes>
-    <vote><vote_number>00003</vote_number></vote>
-    <vote><vote_number>00002</vote_number></vote>
-    <vote><vote_number>00001</vote_number></vote>
+    <vote><vote_number>00003</vote_number><vote_date>07-Jan</vote_date></vote>
+    <vote><vote_number>00002</vote_number><vote_date>06-Jan</vote_date></vote>
+    <vote><vote_number>00001</vote_number><vote_date>05-Jan</vote_date></vote>
   </votes>
 </vote_summary>
 """
@@ -125,6 +130,17 @@ def count(conn, table: str) -> int:
 def fake_fetch(documents: dict[str, ET.Element]):
     """Stand in for fetch_xml: known addresses get their document, the rest get the Clerk's error."""
     return lambda url: documents.get(url, ET.fromstring(MISSING_XML))
+
+
+def fake_senate_fetch(documents: dict[str, ET.Element]):
+    """Stand in for fetch_xml as the Senate answers: an unknown address is not published."""
+
+    def fetch(url):
+        if url not in documents:
+            raise NotPublished(url)
+        return documents[url]
+
+    return fetch
 
 
 @pytest.fixture
@@ -363,7 +379,10 @@ def test_house_votes_stop_at_the_first_missing_roll_call(monkeypatch, no_waiting
         fake_fetch({house_url(119, 2, 1): house(1), house_url(119, 2, 2): house(2)}),
     )
 
-    found = [vote["roll_number"] for vote, _ in house_votes(119, 2, after=0)]
+    found = [
+        vote["roll_number"]
+        for vote, _ in house_votes(119, 2, after=0, today=date(2026, 3, 27))
+    ]
 
     assert found == [1, 2]
 
@@ -374,7 +393,10 @@ def test_house_votes_start_after_the_last_one_loaded(monkeypatch, no_waiting):
         fake_fetch({house_url(119, 2, 1): house(1), house_url(119, 2, 2): house(2)}),
     )
 
-    found = [vote["roll_number"] for vote, _ in house_votes(119, 2, after=1)]
+    found = [
+        vote["roll_number"]
+        for vote, _ in house_votes(119, 2, after=1, today=date(2026, 3, 27))
+    ]
 
     assert found == [2]
 
@@ -388,10 +410,98 @@ def test_senate_votes_come_oldest_first_and_skip_those_already_loaded(
 
     found = [
         vote["roll_number"]
-        for vote, _ in senate_votes(119, 2, after=1, bioguide_by_lis=BIOGUIDE_BY_LIS)
+        for vote, _ in senate_votes(
+            119, 2, after=1, bioguide_by_lis=BIOGUIDE_BY_LIS, today=date(2026, 1, 9)
+        )
     ]
 
     assert found == [2, 3]
+
+
+# Roll call 2 is missing while 3, held March 25, is up: still being posted
+# through March 28, and stuck from March 29.
+@pytest.mark.parametrize("today", [date(2026, 3, 25), date(2026, 3, 28)])
+def test_house_roll_call_missing_before_a_recent_one_ends_the_run_quietly(
+    monkeypatch, no_waiting, capsys, today
+):
+    monkeypatch.setattr(
+        "ingest.votes.fetch_xml",
+        fake_fetch({house_url(119, 2, 1): house(1), house_url(119, 2, 3): house(3)}),
+    )
+
+    found = [vote["roll_number"] for vote, _ in house_votes(119, 2, 0, today)]
+
+    assert found == [1]
+    assert "House roll call 2 is not posted yet" in capsys.readouterr().out
+
+
+def test_house_roll_call_missing_before_an_older_one_fails_the_run(
+    monkeypatch, no_waiting
+):
+    monkeypatch.setattr(
+        "ingest.votes.fetch_xml",
+        fake_fetch({house_url(119, 2, 1): house(1), house_url(119, 2, 3): house(3)}),
+    )
+
+    with pytest.raises(VoteNotPosted, match="House roll call 2 is still not posted"):
+        list(house_votes(119, 2, 0, date(2026, 3, 29)))
+
+
+# Vote 3, held January 7, is on the list but not posted: still being posted
+# through January 10, and stuck from January 11.
+@pytest.mark.parametrize("today", [date(2026, 1, 7), date(2026, 1, 10)])
+def test_senate_vote_on_the_list_not_posted_yet_ends_the_run_quietly(
+    monkeypatch, no_waiting, capsys, today
+):
+    documents = {senate_menu_url(119, 2): ET.fromstring(SENATE_MENU_XML)}
+    documents |= {senate_url(119, 2, number): senate(number) for number in (1, 2)}
+    monkeypatch.setattr("ingest.votes.fetch_xml", fake_senate_fetch(documents))
+
+    found = [
+        vote["roll_number"]
+        for vote, _ in senate_votes(119, 2, 0, BIOGUIDE_BY_LIS, today)
+    ]
+
+    assert found == [1, 2]
+    assert "Senate vote 3, held 2026-01-07, is not posted yet" in (
+        capsys.readouterr().out
+    )
+
+
+def test_senate_vote_on_the_list_still_not_posted_fails_the_run(
+    monkeypatch, no_waiting
+):
+    documents = {senate_menu_url(119, 2): ET.fromstring(SENATE_MENU_XML)}
+    documents |= {senate_url(119, 2, number): senate(number) for number in (1, 2)}
+    monkeypatch.setattr("ingest.votes.fetch_xml", fake_senate_fetch(documents))
+
+    with pytest.raises(
+        VoteNotPosted, match="Senate vote 3, held 2026-01-07, is still not posted"
+    ):
+        list(senate_votes(119, 2, 0, BIOGUIDE_BY_LIS, date(2026, 1, 11)))
+
+
+def test_senate_list_running_into_the_next_january_dates_those_votes_then(
+    monkeypatch, no_waiting, capsys
+):
+    # Like January 1, 2021, when the 116th Congress voted two days before
+    # its end: the list is still filed under the year the session began.
+    menu = (
+        SENATE_MENU_XML.replace("07-Jan", "02-Jan")
+        .replace("05-Jan", "30-Dec")
+        .replace("06-Jan", "31-Dec")
+    )
+    documents = {senate_menu_url(119, 2): ET.fromstring(menu)}
+    documents |= {senate_url(119, 2, number): senate(number) for number in (1, 2)}
+    monkeypatch.setattr("ingest.votes.fetch_xml", fake_senate_fetch(documents))
+
+    found = [
+        vote["roll_number"]
+        for vote, _ in senate_votes(119, 2, 0, BIOGUIDE_BY_LIS, date(2027, 1, 3))
+    ]
+
+    assert found == [1, 2]
+    assert "held 2027-01-02, is not posted yet" in capsys.readouterr().out
 
 
 def test_load_saves_new_votes_and_a_second_run_finds_none(
@@ -568,19 +678,9 @@ def test_senate_session_with_no_list_yet_has_no_votes(monkeypatch, no_waiting):
 
     monkeypatch.setattr("ingest.votes.fetch_xml", not_published)
 
-    assert list(senate_votes(120, 1, after=0, bioguide_by_lis=BIOGUIDE_BY_LIS)) == []
+    found = senate_votes(120, 1, 0, BIOGUIDE_BY_LIS, date(2027, 1, 3))
 
-
-def test_senate_vote_on_the_list_that_cannot_be_fetched_fails(monkeypatch, no_waiting):
-    def only_the_list(url):
-        if url == senate_menu_url(119, 2):
-            return ET.fromstring(SENATE_MENU_XML)
-        raise NotPublished(url)
-
-    monkeypatch.setattr("ingest.votes.fetch_xml", only_the_list)
-
-    with pytest.raises(NotPublished):
-        list(senate_votes(119, 2, after=0, bioguide_by_lis=BIOGUIDE_BY_LIS))
+    assert list(found) == []
 
 
 def test_load_current_checks_the_earlier_session_too(

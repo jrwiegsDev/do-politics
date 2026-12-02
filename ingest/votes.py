@@ -39,6 +39,10 @@ SOURCES = {"house": "house-clerk", "senate": "senate-lis"}
 
 PAUSE_SECONDS = 0.5
 
+# How many days a chamber has to post a vote it has held before a run fails
+# over it. Three lets a Friday vote appear by Monday.
+POSTING_DAYS = 3
+
 LAST_LOADED_SQL = """
 SELECT coalesce(max(roll_number), 0)
 FROM votes
@@ -109,6 +113,15 @@ WHERE id = %(id)s;
 
 class NotPublished(Exception):
     """The address asked for does not exist on the chamber's site."""
+
+
+class VoteNotPosted(Exception):
+    """A vote was held more than POSTING_DAYS ago and its page is still not up."""
+
+
+def still_posting(held_on: date, today: date) -> bool:
+    """Say whether a vote held on that day may still be on its way to the chamber's site."""
+    return (today - held_on).days <= POSTING_DAYS
 
 
 def house_url(congress: int, session: int, number: int) -> str:
@@ -264,19 +277,21 @@ def parse_senate(
 
 
 def house_votes(
-    congress: int, session: int, after: int
+    congress: int, session: int, after: int, today: date
 ) -> Iterator[tuple[dict, list[dict]]]:
     """Yield each House roll call after the given number, stopping at the first one missing.
 
     The Clerk answers HTTP 200 with a small error document for a roll call
     that does not exist, so the root element is what tells a vote from a miss.
-    A miss only ends this run: the next run asks for the same number again.
+    A miss only ends this run: the next run asks for the same number again,
+    once check_house_gap has made sure the miss is not hiding later votes.
     """
     number = after + 1
     while True:
         url = house_url(congress, session, number)
         root = fetch_xml(url)
         if root.tag != "rollcall-vote":
+            check_house_gap(congress, session, number, today)
             return
 
         yield parse_house(root, url)
@@ -284,29 +299,99 @@ def house_votes(
         sleep(PAUSE_SECONDS)
 
 
+def check_house_gap(congress: int, session: int, missing: int, today: date) -> None:
+    """Fail the run if a House roll call is missing while a later one is up.
+
+    The Clerk keeps no list of votes, so this asks for the number after the
+    missing one. With none there, the missing number simply has not been
+    held yet. With one there, the missing roll call was held but not posted:
+    fine while the later one is recent, and a failed run once it is older.
+    """
+    sleep(PAUSE_SECONDS)
+    url = house_url(congress, session, missing + 1)
+    root = fetch_xml(url)
+    if root.tag != "rollcall-vote":
+        return
+
+    vote, _ = parse_house(root, url)
+    held_on = vote["voted_at"].astimezone(EASTERN).date()
+    if still_posting(held_on, today):
+        print(
+            f"House roll call {missing} is not posted yet (roll call {missing + 1} "
+            f"was held {held_on}); the next run tries again"
+        )
+        return
+    raise VoteNotPosted(
+        f"House roll call {missing} is still not posted, though roll call "
+        f"{missing + 1} was held {held_on}: {house_url(congress, session, missing)}"
+    )
+
+
+def held_dates(menu: ET.Element) -> dict[int, date]:
+    """Return the date of each vote on a Senate session's list, by its number.
+
+    The list gives each vote's day and month, such as "02-Dec", and the
+    session's year once. A session can run into the first days of the next
+    January, so a date earlier than the vote before it is in the next year.
+    """
+    year = int(required_text(menu, "congress_year"))
+    listed = sorted(
+        (int(required_text(vote, "vote_number")), required_text(vote, "vote_date"))
+        for vote in menu.iter("vote")
+    )
+    dates = {}
+    previous = None
+    for number, day in listed:
+        held_on = datetime.strptime(f"{day}-{year}", "%d-%b-%Y").date()
+        if previous is not None and held_on < previous:
+            year += 1
+            held_on = held_on.replace(year=year)
+        dates[number] = held_on
+        previous = held_on
+    return dates
+
+
 def senate_votes(
-    congress: int, session: int, after: int, bioguide_by_lis: dict[str, str]
+    congress: int,
+    session: int,
+    after: int,
+    bioguide_by_lis: dict[str, str],
+    today: date,
 ) -> Iterator[tuple[dict, list[dict]]]:
     """Yield each Senate vote after the given number, oldest first, from the session's list.
 
     A session that has not held a vote yet has no list, which is not an error:
-    there is simply nothing to load. A vote that is on the list but cannot be
-    fetched is an error, and fails the run.
+    there is simply nothing to load. The Senate can list a vote before its
+    page is up. Such a vote ends the run quietly while it is recent, so the
+    next run starts from it, and fails the run once it is older.
     """
     try:
         menu = fetch_xml(senate_menu_url(congress, session))
     except NotPublished:
         return
 
-    numbers = sorted(
-        int(required_text(vote, "vote_number")) for vote in menu.iter("vote")
-    )
+    dates = held_dates(menu)
+    for number in sorted(dates):
+        if number <= after:
+            continue
 
-    for number in numbers:
-        if number > after:
-            url = senate_url(congress, session, number)
-            yield parse_senate(fetch_xml(url), url, bioguide_by_lis)
-            sleep(PAUSE_SECONDS)
+        url = senate_url(congress, session, number)
+        try:
+            root = fetch_xml(url)
+        except NotPublished:
+            held_on = dates[number]
+            if still_posting(held_on, today):
+                print(
+                    f"Senate vote {number}, held {held_on}, is not posted yet; "
+                    "the next run tries again"
+                )
+                return
+            raise VoteNotPosted(
+                f"Senate vote {number}, held {held_on}, is still not posted: {url}"
+            ) from None
+
+        yield parse_senate(root, url, bioguide_by_lis)
+        sleep(PAUSE_SECONDS)
 
 
 def check_belongs(vote: dict, chamber: str, congress: int, session: int) -> None:
@@ -343,23 +428,32 @@ def save(conn, vote: dict, positions: list[dict]) -> None:
 
 
 def load(
-    conn, chamber: str, congress: int, session: int, limit: int | None = None
+    conn,
+    chamber: str,
+    congress: int,
+    session: int,
+    limit: int | None = None,
+    today: date | None = None,
 ) -> int:
     """Load one session's votes newer than the last one stored, and return how many.
 
     Each vote is committed with its positions as soon as it is saved. A run
     that fails partway is recorded as failed and keeps the votes already
-    saved, so the next run carries on from where this one stopped.
+    saved, so the next run carries on from where this one stopped. today,
+    Washington's date unless given, decides whether a vote that is not
+    posted yet is still on its way.
     """
+    if today is None:
+        today = today_in_washington()
     with record_run(conn, f"votes-{chamber}", SOURCES[chamber]) as run:
         identity = {"chamber": chamber, "congress": congress, "session": session}
         after = conn.execute(LAST_LOADED_SQL, identity).fetchone()[0]
 
         if chamber == "house":
-            found = house_votes(congress, session, after)
+            found = house_votes(congress, session, after, today)
         else:
             bioguide_by_lis = dict(conn.execute(BIOGUIDE_BY_LIS_SQL).fetchall())
-            found = senate_votes(congress, session, after, bioguide_by_lis)
+            found = senate_votes(congress, session, after, bioguide_by_lis, today)
 
         for vote, positions in islice(found, limit):
             check_belongs(vote, chamber, congress, session)
@@ -383,7 +477,7 @@ def load_current(conn, chamber: str, today: date, limit: int | None = None) -> i
     be published after the next session has begun.
     """
     return sum(
-        load(conn, chamber, congress, session, limit)
+        load(conn, chamber, congress, session, limit, today)
         for congress, session in sessions_to_check(today)
     )
 
