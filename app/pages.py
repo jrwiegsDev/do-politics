@@ -1,5 +1,6 @@
 """The pages people see. Each route returns HTML built from a template."""
 
+from collections import Counter
 from datetime import date, datetime
 from pathlib import Path as FilePath
 from typing import Annotated
@@ -292,6 +293,20 @@ def officials_tile(
     return templates.TemplateResponse(request, "_officials.html", result)
 
 
+def label_years(attendance: list[dict]) -> list[dict]:
+    """Add each attendance row's pill label: its year, and its chamber too
+    when the member sat in both chambers that year.
+    """
+    years = Counter(row["year"] for row in attendance)
+    labeled = []
+    for row in attendance:
+        label = str(row["year"])
+        if years[row["year"]] > 1:
+            label += " " + row["chamber"].capitalize()
+        labeled.append(row | {"label": label})
+    return labeled
+
+
 @router.get("/tiles/members/{bioguide_id}")
 def member_tile(request: Request, conn: Conn, bioguide_id: BioguideId) -> HTMLResponse:
     """Return the member tile: contact details, attendance and recent votes.
@@ -306,10 +321,12 @@ def member_tile(request: Request, conn: Conn, bioguide_id: BioguideId) -> HTMLRe
     yearly = salary(official["leadership_titles"])
     terms = find_terms(conn, bioguide_id)
     today = today_in_washington()
-    attendance = [
-        pay_for_session(row, yearly, terms, today)
-        for row in find_attendance(conn, bioguide_id)
-    ]
+    attendance = label_years(
+        [
+            pay_for_session(row, yearly, terms, today)
+            for row in find_attendance(conn, bioguide_id)
+        ]
+    )
     context = vote_page(conn, bioguide_id, topic=None, offset=0) | {
         "official": official,
         "attendance": attendance,

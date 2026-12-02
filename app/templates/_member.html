@@ -27,16 +27,18 @@
         {# One year at a time. The year buttons are radio buttons drawn as
            pills, so the browser keeps exactly one chosen and arrow keys move
            between them; the stylesheet shows the chosen year's numbers. The
-           newest year starts chosen. Past four years, this becomes a
-           dropdown. Each number's detail is a tooltip, shown on hover or
-           keyboard focus (a tap on a phone). #}
+           newest year starts chosen. A member who changed chambers during
+           a year has a pill for each, named with the chamber, and every id
+           carries the chamber so no two rows share one. Past four years,
+           this becomes a dropdown. Each number's detail is a tooltip, shown
+           on hover or keyboard focus (a tap on a phone). #}
         <fieldset class="member-years">
           <legend class="visually-hidden">Attendance and pay by year</legend>
           {% for row in attendance %}
-          {% set key = bioguide_id ~ "-" ~ row.year %}
+          {% set key = bioguide_id ~ "-" ~ row.year ~ "-" ~ row.chamber %}
           <input type="radio" class="year-choice" name="year-{{ bioguide_id }}"
                  id="year-{{ key }}"{% if loop.first %} checked{% endif %}>
-          <label class="year-pill" for="year-{{ key }}">{{ row.year }}</label>
+          <label class="year-pill" for="year-{{ key }}">{{ row.label }}</label>
           <div class="year-stats">
             <p>Attendance:
               <span class="tip">

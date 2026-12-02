@@ -1,6 +1,7 @@
 """Tests for the pages. The geocoder is replaced, so no test calls the Census."""
 
 import logging
+import re
 from datetime import date
 
 import pytest
@@ -583,11 +584,12 @@ def test_member_tile_shows_a_finished_year_s_pay_with_the_salary_in_a_tooltip(
     tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
 
     assert (
-        'aria-describedby="salary-T000001-2025">$87,000 per day voted</button>' in tile
+        'aria-describedby="salary-T000001-2025-house">$87,000 per day voted</button>'
+        in tile
     )
     assert f"Salary: {SALARY_LINK}$174,000/year</a>" in tile
     # A finished year counts every vote, so it is not "so far".
-    assert 'id="votes-T000001-2025">2 of 2 votes</span>' in tile
+    assert 'id="votes-T000001-2025-house">2 of 2 votes</span>' in tile
 
 
 def test_member_tile_pays_a_re_elected_member_for_the_years_before_the_new_term(
@@ -608,7 +610,8 @@ def test_member_tile_pays_a_re_elected_member_for_the_years_before_the_new_term(
     tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
 
     assert (
-        'aria-describedby="salary-T000001-2025">$87,000 per day voted</button>' in tile
+        'aria-describedby="salary-T000001-2025-house">$87,000 per day voted</button>'
+        in tile
     )
 
 
@@ -638,7 +641,8 @@ def test_member_tile_pays_a_member_who_changed_chambers_for_their_house_years(
     tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
 
     assert (
-        'aria-describedby="salary-T000001-2025">$87,000 per day voted</button>' in tile
+        'aria-describedby="salary-T000001-2025-house">$87,000 per day voted</button>'
+        in tile
     )
 
 
@@ -673,10 +677,31 @@ def test_member_tile_has_one_year_pill_per_year_with_the_newest_chosen(client, c
 
     assert tile.count('class="year-pill"') == 2
     assert tile.index(">2026</label>") < tile.index(">2025</label>")
-    assert 'id="year-T000001-2026" checked>' in tile
-    assert 'id="year-T000001-2025">' in tile
+    assert 'id="year-T000001-2026-house" checked>' in tile
+    assert 'id="year-T000001-2025-house">' in tile
     # Radio buttons with one name, so the browser keeps exactly one chosen.
     assert tile.count('name="year-T000001"') == 2
+
+
+def test_member_tile_names_the_chamber_when_a_year_has_both(client, conn):
+    # Moved from the House to the Senate partway through 2026.
+    add_pat(conn)
+    add_vote(conn, 1, day=5, positions={PAT: "Yea"})
+    add_vote(conn, 1, day=6, positions={PAT: "Yea"}, chamber="senate")
+    add_vote(conn, 2, day=7, positions={PAT: "Yea"}, session=1)
+
+    tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
+
+    # The chamber they voted in last comes first and starts chosen; a year
+    # in one chamber keeps its plain label.
+    senate = tile.index(">2026 Senate</label>")
+    house = tile.index(">2026 House</label>")
+    assert senate < house < tile.index(">2025</label>")
+    assert 'id="year-T000001-2026-senate" checked>' in tile
+    assert 'for="year-T000001-2026-house"' in tile
+    # A label points at the first element with its id, so no id may repeat.
+    ids = re.findall(r'\bid="([^"]+)"', tile)
+    assert len(ids) == len(set(ids))
 
 
 def test_member_tile_says_how_long_the_member_has_served(client, conn):

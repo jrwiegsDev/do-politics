@@ -48,14 +48,17 @@ ORDER BY b.policy_area;
 
 # A vote's day is its date in Washington, where Congress sits. days_voted
 # counts the days the member cast at least one vote; chamber_days counts the
-# days their chamber held any roll call, and last_vote_on is the latest.
+# days their chamber held any roll call, and last_vote_on is the latest. A
+# member who changed chambers partway through a session has a row for each,
+# and the one with their latest roll call comes first.
 FIND_ATTENDANCE_SQL = """
 WITH member_sessions AS (
     SELECT v.congress, v.session, v.chamber,
            count(*) AS roll_calls,
            count(*) FILTER (WHERE p.position <> 'Not Voting') AS votes_cast,
            count(DISTINCT (v.voted_at AT TIME ZONE 'America/New_York')::date)
-               FILTER (WHERE p.position <> 'Not Voting') AS days_voted
+               FILTER (WHERE p.position <> 'Not Voting') AS days_voted,
+           max(v.voted_at) AS last_roll_call_at
     FROM vote_positions p
     JOIN votes v ON v.id = p.vote_id
     WHERE p.bioguide_id = %(bioguide_id)s
@@ -72,7 +75,7 @@ SELECT m.congress, m.session, m.chamber, m.roll_calls, m.votes_cast,
        m.days_voted, c.chamber_days, c.last_vote_on
 FROM member_sessions m
 JOIN chamber_sessions c USING (congress, session, chamber)
-ORDER BY m.congress DESC, m.session DESC;
+ORDER BY m.congress DESC, m.session DESC, m.last_roll_call_at DESC;
 """
 
 

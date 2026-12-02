@@ -2,6 +2,7 @@
 
 from datetime import date
 
+import pytest
 from helpers import add_bill, add_members, add_titles, add_vote, summary
 
 from app.votes import (
@@ -437,6 +438,23 @@ def test_a_vote_late_at_night_counts_on_washington_s_day(conn):
     )
 
     assert counts(find_attendance(conn, PAT)) == [(2, 2, 2, 1, 1)]
+
+
+@pytest.mark.parametrize(
+    ("house_day", "senate_day", "order"),
+    [(5, 6, ["senate", "house"]), (6, 5, ["house", "senate"])],
+)
+def test_attendance_in_both_chambers_in_a_session_puts_the_latest_first(
+    conn, house_day, senate_day, order
+):
+    # A member who changed chambers partway through a session. The House
+    # votes on without them after both, so only their own roll calls decide.
+    add_members(conn)
+    add_vote(conn, 1, day=house_day, positions={PAT: "Yea"})
+    add_vote(conn, 1, day=senate_day, positions={PAT: "Yea"}, chamber="senate")
+    add_vote(conn, 2, day=9, positions={SAM: "Yea"})
+
+    assert [row["chamber"] for row in find_attendance(conn, PAT)] == order
 
 
 def test_member_with_no_roll_calls_has_no_attendance_rows(conn):
