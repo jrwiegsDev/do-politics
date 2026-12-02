@@ -212,6 +212,23 @@ def test_choosing_a_year_shows_that_years_numbers(page: Page, committing_conn):
     expect(shown).to_contain_text("Attendance: 100.0%")
 
 
+def test_a_year_in_both_chambers_has_a_pill_for_each(page: Page, committing_conn):
+    # Moved to the Senate after the House vote of January 5, then missed the
+    # Senate's first roll call.
+    add_vote(committing_conn, 1, day=6, positions={REP: "Not Voting"}, chamber="senate")
+    committing_conn.commit()
+    open_a_member(page, WIDE)
+    member = page.locator("#member-tile")
+    shown = member.locator(".year-stats:visible")
+    expect(member.locator(".year-pill")).to_have_text(["2026 Senate", "2026 House"])
+    expect(shown).to_contain_text("Attendance: 0.0%")
+
+    member.locator(".year-pill", has_text="2026 House").click()
+
+    expect(shown).to_have_count(1)
+    expect(shown).to_contain_text("Attendance: 100.0%")
+
+
 def test_a_numbers_detail_shows_on_hover_and_keeps_its_link_in_reach(page: Page):
     open_a_member(page, WIDE)
     shown = page.locator("#member-tile .year-stats:visible")
