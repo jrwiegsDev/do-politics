@@ -154,14 +154,18 @@ def add_bill(
     policy_area="Energy",
     title="Example Act",
     bill_type="hr",
-    actions=(),
+    actions=None,
 ) -> None:
     """Store a made-up bill of the 119th Congress, sponsored by Pat Example.
 
     It is a House bill unless another type is given. The default number is
     the bill the made-up votes name ('H R 9999'). actions are rows built
-    with action().
+    with action(); with none given, the bill has the one every real bill
+    has, its introduction. Pass an empty list for a bill with no actions,
+    like a number reserved for the Speaker.
     """
+    if actions is None:
+        actions = [introduced(bill_type)]
     bill = {
         "congress": 119,
         "bill_type": bill_type,
@@ -186,6 +190,14 @@ def add_titles(conn, bill_number, titles):
             " SELECT id, %s, %s FROM bills WHERE bill_number = %s",
             [title, kind, bill_number],
         )
+
+
+def introduced(bill_type="hr"):
+    """Build the action a bill gets when it is introduced, as Congress.gov lists it."""
+    chamber = "Senate" if bill_type.startswith("s") else "House"
+    return action(
+        0, date(2025, 1, 15), f"Introduced in {chamber}", action_type="IntroReferral"
+    )
 
 
 def action(

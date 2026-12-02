@@ -1080,7 +1080,7 @@ def test_bill_tile_shows_summaries_newest_stage_first_all_folded(client, conn):
 
 def test_bill_tile_says_when_there_is_no_official_summary(client, conn):
     add_members(conn)
-    add_bill(conn)
+    add_bill(conn, actions=[])
 
     tile = client.get(BILL).text
 
@@ -1108,7 +1108,7 @@ def test_bill_tile_shows_how_the_bill_moved_oldest_first_folded(client, conn):
 
 def test_bill_tile_leaves_out_how_the_bill_moved_until_actions_are_stored(client, conn):
     add_members(conn)
-    add_bill(conn)
+    add_bill(conn, actions=[])
 
     assert "How this bill moved" not in client.get(BILL).text
 
@@ -1451,6 +1451,23 @@ def test_bill_search_finds_a_bill_by_words_by_its_name_or_by_its_number(client, 
 
         assert rows.count('class="vote"') == 1, search
         assert "Veterans Benefits Act" in rows, search
+
+
+def test_bill_search_leaves_out_a_number_reserved_with_no_actions(client, conn):
+    # At the start of a Congress the House reserves numbers for the Speaker
+    # and the Minority Leader. Congress.gov lists each as a bill with no
+    # actions until it is used; every real bill has at least its introduction.
+    add_members(conn)
+    add_bill(conn, 9, title="Reserved for the Speaker.", actions=[])
+    add_bill(conn, 9999, title="Veterans Benefits Act")
+
+    for search in ("reserved speaker", "H.R. 9", "9"):
+        rows = search_rows(client, search)
+
+        assert "Reserved for the Speaker." not in rows, search
+        assert "No bills match that search." in rows, search
+    # A direct link still opens it.
+    assert "Reserved for the Speaker." in client.get("/tiles/bills/119/hr/9").text
 
 
 def test_bill_search_finds_a_bill_by_its_popular_name_and_says_so(client, conn):

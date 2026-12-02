@@ -345,7 +345,7 @@ def test_bill_returns_the_bill_and_its_summaries_newest_stage_first(client, conn
                 "summary_text": "As introduced.",
             },
         ],
-        "actions": [],
+        "actions": [{"acted_on": "2025-01-15", "action_text": "Introduced in House"}],
     }
 
 

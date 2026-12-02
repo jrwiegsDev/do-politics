@@ -122,7 +122,10 @@ ORDER BY v.voted_at DESC, v.roll_number DESC;
 # page and the next never overlap. Whether a bill became law is looked up
 # per row through the bill_actions key, which starts with bill_id; the
 # bills with a roll call are gathered once, since votes has no index on
-# its bill columns.
+# its bill columns. A bill with no actions is left out: every real bill has
+# at least its introduction, and the ones without are numbers the House
+# reserves for the Speaker and the Minority Leader ("Reserved for the
+# Speaker."), which Congress.gov lists until they are used.
 SEARCH_BILLS_SQL = f"""
 WITH voted AS (
     SELECT DISTINCT congress, bill_type, bill_number
@@ -148,6 +151,7 @@ WHERE (%(policy_area)s::text IS NULL OR b.policy_area = %(policy_area)s)
   AND (%(bill_type)s::text IS NULL OR b.bill_type = %(bill_type)s)
   AND (%(bill_number)s::int IS NULL OR b.bill_number = %(bill_number)s)
   AND (%(words)s::text IS NULL OR {TITLE_MATCH} OR {SUMMARY_MATCH})
+  AND EXISTS (SELECT 1 FROM bill_actions a WHERE a.bill_id = b.id)
 ORDER BY became_law DESC,
          voted DESC,
          summary_only,
