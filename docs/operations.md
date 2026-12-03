@@ -312,6 +312,44 @@ Nothing is lost. The votes saved before it are kept, the other chamber still loa
 2. If the page is up now, leave it for the next night, or open `load-votes` and click **Trigger Run** to catch up now.
 3. If it is still missing, check the chamber's own list of votes ([Senate](https://www.senate.gov/legislative/votes_new.htm), [House](https://clerk.house.gov/Votes)) to see whether the vote is shown there. Each night fails the same way, with the email, until the chamber posts it. If it stays missing for a week, write to the chamber's webmaster with the address.
 
+## State offices: keeping state-officeholders and DoPolitics in step
+
+DoPolitics loads each state's offices every night from the newest commit of [state-officeholders](https://github.com/jrwiegsDev/state-officeholders) (`ingest/curated_offices.py`), and checks each file with the rules from the `state-officeholders` package, which is pinned to one commit in `pyproject.toml` (`[tool.uv.sources]`) and `uv.lock`. The site only ever reads DoPolitics's own database, so nothing in that repository can stop a lookup.
+
+### Changing data (a new officeholder, a fixed date, a new state)
+
+1. Change the YAML on a branch in state-officeholders and open a pull request; its CI runs the validator and tests. Merge when it passes.
+2. DoPolitics loads it with the next nightly run. To load it now, open the state offices cron job in the Render Dashboard and click **Trigger Run**.
+
+No DoPolitics pull request or deploy is needed.
+
+### Changing the format (a new field or rule in `models.py`)
+
+The order matters:
+
+1. In state-officeholders, add the field without using it in any state file yet. Merge.
+2. In DoPolitics, move the pinned commit forward on a branch, together with any loader or table change the field needs:
+
+   ```
+   uv add "state-officeholders @ git+https://github.com/jrwiegsDev/state-officeholders@<new commit>"
+   ```
+
+   Run the tests, open a pull request, merge; Render deploys.
+3. Only then start using the field in the state files.
+
+### When the state offices job fails on a state file
+
+The job shows **Failed run**, and its **Logs** have a line such as:
+
+```
+FAILED tx.yaml: offices.0.seats: Input should be greater than or equal to 1
+```
+
+That state kept the rows it had, and every other state loaded. Nothing on the site broke.
+
+- If the field is one DoPolitics does not know yet (`Extra inputs are not permitted`), the file uses a format change before DoPolitics took it: finish step 2 above.
+- Otherwise the file breaks a rule. Fix it in a state-officeholders pull request; its CI shows the same error. The next run loads it.
+
 ## January 3, 2027: a new Congress
 
 The 119th Congress ends and the 120th is sworn in at noon Eastern. Most of it happens by itself:

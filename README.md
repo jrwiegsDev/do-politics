@@ -6,7 +6,7 @@ People say "I don't do politics." Politics does all of us.
 
 DoPolitics takes a street address and returns every federal official who represents it: two U.S. senators and one U.S. representative. For each official it shows recent votes, each with the official summary of the bill it concerns, and every way to contact them. There's no signup, no account and no donation ask.
 
-**Status:** live at **[dopolitics.org](https://dopolitics.org)** since November 15, 2026. Enter a street address and see your two senators and your representative, how often each one shows up to vote and what they're paid, their recent roll call votes, and the bill behind each vote with its official summary. It runs on Render: a FastAPI web service, a managed Postgres database with PostGIS, and six cron jobs that pull new votes, bills and members from government sources on a schedule.
+**Status:** live at **[dopolitics.org](https://dopolitics.org)** since November 15, 2026. Enter a street address and see your two senators and your representative, how often each one shows up to vote and what they're paid, their recent roll call votes, and the bill behind each vote with its official summary. It runs on Render: a FastAPI web service, a managed Postgres database with PostGIS, and seven cron jobs that pull new votes, bills, members and state offices on a schedule.
 
 ![DoPolitics showing Bill Search, the officials for the Illinois State Capitol, and the representative's attendance, pay and recent votes](docs/screenshot.png)
 
@@ -270,6 +270,23 @@ The load is idempotent, keyed on the member's Bioguide ID, which stays the same 
 ### Looking up a seat
 
 `find_officials` in `app/officials.py` returns the sitting members for a state and district: the senators first, then the representative. It filters on term dates the same way the district lookup filters on map dates, so a member whose term has ended is left out even if the data hasn't been refreshed. The end date is exclusive, so a term ending on January 3 and its successor starting that day never both match.
+
+## State offices
+
+Each state's elected offices come from [state-officeholders](https://github.com/jrwiegsDev/state-officeholders), a public, hand-sourced dataset built alongside DoPolitics: one YAML file per state listing every elected office (title, category, seats, statewide or by district, partisan or not, contested or retention, term length, official action links, sources) and the people holding the offices that Open States does not cover. `migrations/versions/0018_state_offices.py` adds three tables: `state_offices`, `state_officials` and `state_action_links`.
+
+`ingest/curated_offices.py` loads it:
+
+```
+uv run --env-file .env python -m ingest.curated_offices
+```
+
+1. GitHub's API names the newest commit on the repository's `main`, and the archive of exactly that commit is downloaded (with our User-Agent, a pause, and a check that the answer is a `.tar.gz`, not an error page).
+2. Only `data/<state>.yaml` files are read, in memory; the archive is never unpacked to disk.
+3. Each file is checked with the repository's own rules: the `state-officeholders` package is a dependency, installed from GitHub at the commit pinned in `[tool.uv.sources]`, so both projects check a file the same way.
+4. Each state is loaded in its own transaction and recorded as its own run, with the commit in its source (`9fcb0d4c08fb/il.yaml`). Offices are upserted, offices no longer in the file are deleted along with their holders and links, links are replaced, and holders from the file are upserted while ones no longer listed are removed. Holders loaded from Open States are never touched by this job.
+
+A state whose file breaks a rule keeps the rows it had, the other states still load, and the run fails naming the field (`ValueError: offices.0.seats: Input should be greater than or equal to 1`). New data reaches the site with the next run and needs no deploy; a change to the file format reaches DoPolitics only when the pinned commit is moved forward in a pull request here. [docs/operations.md](docs/operations.md) has the steps for each.
 
 ## Photos
 
@@ -721,6 +738,7 @@ After that, `git commit` runs the checks first and stops if one fails, so a mist
 | [Congress.gov API](https://api.congress.gov/) | Bills, actions, official summaries, photos the project below lacks |
 | [unitedstates/images](https://github.com/unitedstates/images) | Members' photos (public domain) |
 | [House Clerk](https://clerk.house.gov/) / [Senate.gov](https://www.senate.gov/) | Roll-call votes |
+| [state-officeholders](https://github.com/jrwiegsDev/state-officeholders) | Each state's elected offices, and the people in the ones Open States does not cover (public domain, hand-sourced) |
 
 The loaders download every source through `read_url()` in `ingest/fetch.py`, which tries a request up to four times when the failure is likely to pass: a dropped connection, a timeout, `429 Too Many Requests`, a `5xx` server error, or `403`, which Senate.gov sometimes returns for a file it serves a minute later. One attempt is the whole download: connecting, the status and headers, and reading the body to the end. A server that stalls or hangs up halfway through the body is tried again like one that never answered; on 2026-11-18 a Congress.gov answer stalled after its headers, when the body was still read outside the retry, and stopped the nightly bills run. It waits about 1, 2, then 4 seconds between tries, plus up to a second of random jitter. Any other status, such as `404`, fails at once. A caller can cap a download's size (`max_bytes`, which the photo loader sets to 1 MB): only one byte past the cap is read, and a larger body is refused without retrying. Each retry writes one warning line, so a run that recovered from failures can be told apart from one that was only slow:
 

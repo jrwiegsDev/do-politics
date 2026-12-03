@@ -381,10 +381,13 @@ def test_a_loader_sends_its_log_lines_to_standard_output(monkeypatch):
 
 def test_every_loader_that_fetches_sets_up_its_log_lines():
     ingest = Path(__file__).resolve().parent.parent / "ingest"
+    # A loader can call read_url itself, or download through ingest.tiger,
+    # which calls it; either way its retries must reach the logs.
+    downloads = ("from ingest.fetch import read_url", "from ingest.tiger import")
     loaders = [
         path
         for path in ingest.glob("*.py")
-        if "from ingest.fetch import read_url" in path.read_text()
+        if any(line in path.read_text() for line in downloads)
         and "def main(" in path.read_text()
     ]
     missing = [
@@ -393,7 +396,16 @@ def test_every_loader_that_fetches_sets_up_its_log_lines():
         if "def main() -> None:\n    configure_logging()\n" not in path.read_text()
     ]
 
-    assert len(loaders) == 5  # votes, bills, members, officials, photos
+    assert sorted(path.name for path in loaders) == [
+        "bills.py",
+        "congressional_districts.py",
+        "curated_offices.py",
+        "members.py",
+        "officials.py",
+        "photos.py",
+        "state_legislative_districts.py",
+        "votes.py",
+    ]
     assert missing == []
 
 
