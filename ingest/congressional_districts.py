@@ -14,6 +14,7 @@ from pathlib import Path
 import shapefile
 
 from ingest.db import connect
+from ingest.logs import configure_logging
 from ingest.runs import record_run
 from ingest.tiger import CLOSE_OLDER_MAPS_SQL, UPSERT_SQL, fetch
 
@@ -173,6 +174,7 @@ def load_state(
 
 
 def main() -> None:
+    configure_logging()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--state",

@@ -17,6 +17,7 @@ import psycopg
 import shapefile
 
 from ingest.db import connect
+from ingest.logs import configure_logging
 from ingest.runs import record_run
 from ingest.states import FIPS_BY_POSTAL, NON_VOTING
 from ingest.tiger import CLOSE_OLDER_MAPS_SQL, UPSERT_SQL, fetch
@@ -222,6 +223,7 @@ def effective_from_for(state: str, chamber: str, vintage: int) -> date:
 
 
 def main() -> None:
+    configure_logging()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--state",

@@ -5,7 +5,7 @@
 # Region: Ohio, for the whole stack, since the app and the database talk
 # over Render's private network and a region can't change after creation.
 # Cron schedules are UTC, at hours that are overnight in every US time zone
-# (08:00-11:00 UTC is 3-6 a.m. Eastern and 10 p.m.-1 a.m. Hawaii).
+# (07:30-11:00 UTC is 2:30-6 a.m. Eastern and 9:30 p.m.-1 a.m. Hawaii).
 #
 # Secrets follow least privilege: each service gets only what it uses. The
 # web app gets only the database. The two API keys live in their own
@@ -196,3 +196,20 @@ projects:
                   name: dopolitics-db
                   property: connectionString
               - fromGroup: congress-api
+
+          # Each state's elected offices from the state-officeholders
+          # repository; the Open States loader joins this job in DP-6.
+          - type: cron
+            name: load-state-officials
+            runtime: python
+            plan: 0.5c-512mb
+            region: ohio
+            autoDeployTrigger: checksPass
+            schedule: "30 7 * * *"
+            buildCommand: uv sync --frozen --no-dev
+            startCommand: uv run --no-sync python -m ingest.curated_offices
+            envVars:
+              - key: DATABASE_URL
+                fromDatabase:
+                  name: dopolitics-db
+                  property: connectionString
