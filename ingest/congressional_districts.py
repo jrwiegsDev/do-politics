@@ -8,8 +8,6 @@ Usage:
 import argparse
 import json
 import sys
-import urllib.request
-import zipfile
 from datetime import date
 from pathlib import Path
 
@@ -17,10 +15,15 @@ import shapefile
 
 from ingest.db import connect
 from ingest.runs import record_run
+from ingest.tiger import CLOSE_OLDER_MAPS_SQL, UPSERT_SQL, fetch
 
 JOB = "congressional_districts"
-DATA_DIR = Path("data/tiger")
-TIGER_URL = "https://www2.census.gov/geo/tiger/TIGER{vintage}/CD/{name}.zip"
+
+# Where congressional maps sit in a TIGER release, and how their rows are
+# marked in the districts table, which also holds state maps.
+TIGER_FOLDER = "CD"
+LEVEL = "federal"
+CHAMBER = "house"
 
 # FIPS codes of everything the Census publishes a congressional district file
 # for: the 50 states, DC (11), and the five territories (60 American Samoa,
@@ -105,49 +108,6 @@ WRONG_MAP_FILES = {
     ),
 }
 
-UPSERT_SQL = """
-INSERT INTO districts (level, chamber, state_fips, code, geoid, name, effective_from, source, boundary)
-VALUES (%(level)s, %(chamber)s, %(state_fips)s, %(code)s, %(geoid)s, %(name)s, %(effective_from)s, %(source)s, ST_Multi(ST_SetSRID(ST_GeomFromGeoJSON(%(boundary)s), 4269)))
-ON CONFLICT (level, chamber, geoid, effective_from)
-DO UPDATE SET
-    name = EXCLUDED.name,
-    source = EXCLUDED.source,
-    boundary = EXCLUDED.boundary;
-"""
-
-# A newer map ends the one before it: the old rows stop matching the day the
-# new ones start. Rows already closed are left alone, so a re-run changes nothing.
-CLOSE_OLDER_MAPS_SQL = """
-UPDATE districts
-SET effective_to = %(effective_from)s
-WHERE level = 'federal'
-  AND chamber = 'house'
-  AND state_fips = %(state_fips)s
-  AND effective_from < %(effective_from)s
-  AND effective_to IS NULL;
-"""
-
-
-def fetch(name: str, vintage: int) -> Path:
-    """Download and unzip one TIGER/Line file, reusing a copy already on disk."""
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    archive = DATA_DIR / f"{name}.zip"
-    extracted = DATA_DIR / name
-
-    if not archive.exists():
-        # Download under a temporary name so an interrupted download is never
-        # mistaken for a complete file on the next run.
-        partial = archive.with_suffix(".part")
-        urllib.request.urlretrieve(
-            TIGER_URL.format(vintage=vintage, name=name), partial
-        )
-        partial.rename(archive)
-    if not extracted.exists():
-        with zipfile.ZipFile(archive) as zf:
-            zf.extractall(extracted)
-
-    return extracted / f"{name}.shp"
-
 
 def effective_from_for(state: str) -> date:
     """Return the date the state's 119th Congress map took effect."""
@@ -171,8 +131,8 @@ def read_districts(shp_path: Path, congress: int, effective_from: date):
                 continue
 
             yield {
-                "level": "federal",
-                "chamber": "house",
+                "level": LEVEL,
+                "chamber": CHAMBER,
                 "state_fips": record["STATEFP"],
                 "code": code,
                 "geoid": record["GEOID"],
@@ -192,14 +152,20 @@ def load_state(
     state never has two maps in effect on the same day.
     """
     with record_run(conn, JOB, name) as run:
-        rows = list(read_districts(fetch(name, vintage), congress, effective_from))
+        shp_path = fetch(TIGER_FOLDER, name, vintage)
+        rows = list(read_districts(shp_path, congress, effective_from))
         with conn.cursor() as cur:
             cur.executemany(UPSERT_SQL, rows)
             # A file holds one state, so this is normally a single update.
             for state_fips in {row["state_fips"] for row in rows}:
                 cur.execute(
                     CLOSE_OLDER_MAPS_SQL,
-                    {"state_fips": state_fips, "effective_from": effective_from},
+                    {
+                        "level": LEVEL,
+                        "chamber": CHAMBER,
+                        "state_fips": state_fips,
+                        "effective_from": effective_from,
+                    },
                 )
         run.rows_loaded = len(rows)
 
@@ -253,11 +219,8 @@ def main() -> None:
     if args.dry_run:
         for state in states:
             name = name_for(state)
-            rows = list(
-                read_districts(
-                    fetch(name, args.vintage), args.congress, effective_from(state)
-                )
-            )
+            shp_path = fetch(TIGER_FOLDER, name, args.vintage)
+            rows = list(read_districts(shp_path, args.congress, effective_from(state)))
             for row in rows:
                 print(
                     row["geoid"],

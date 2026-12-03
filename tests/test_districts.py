@@ -2,8 +2,13 @@
 
 from datetime import date
 
+import psycopg
+import pytest
+
 from app.districts import find_district
-from ingest.congressional_districts import CLOSE_OLDER_MAPS_SQL
+from ingest.tiger import CLOSE_OLDER_MAPS_SQL
+
+CONGRESSIONAL = {"level": "federal", "chamber": "house"}
 
 CAPITOL_LONGITUDE = -89.6548
 CAPITOL_LATITUDE = 39.7984
@@ -115,7 +120,7 @@ def test_closing_older_maps_again_changes_nothing(conn):
     with conn.cursor() as cur:
         cur.execute(
             CLOSE_OLDER_MAPS_SQL,
-            {"state_fips": "17", "effective_from": date(2027, 1, 3)},
+            {**CONGRESSIONAL, "state_fips": "17", "effective_from": date(2027, 1, 3)},
         )
 
         assert cur.rowcount == 0
@@ -125,7 +130,7 @@ def test_a_later_map_closes_only_the_map_still_in_effect(conn):
     with conn.cursor() as cur:
         cur.execute(
             CLOSE_OLDER_MAPS_SQL,
-            {"state_fips": "17", "effective_from": date(2029, 1, 3)},
+            {**CONGRESSIONAL, "state_fips": "17", "effective_from": date(2029, 1, 3)},
         )
 
         assert cur.rowcount == 17
@@ -137,3 +142,38 @@ def test_a_later_map_closes_only_the_map_still_in_effect(conn):
         ("tl_2025_17_cd119", date(2027, 1, 3)),
         ("tl_2026_17_cd120", date(2029, 1, 3)),
     ]
+
+
+def test_a_new_state_senate_map_closes_only_the_state_senate_map(conn):
+    add_state_senate_square(conn, -89.7, 39.7, -89.6, 39.9)
+
+    with conn.cursor() as cur:
+        cur.execute(
+            CLOSE_OLDER_MAPS_SQL,
+            {
+                "level": "state",
+                "chamber": "upper",
+                "state_fips": "17",
+                "effective_from": date(2027, 1, 13),
+            },
+        )
+
+        assert cur.rowcount == 1
+
+    # The made-up senate square is closed; the congressional map stays open.
+    assert maps_containing_the_capitol(conn, date(2027, 1, 13)) == ["tl_2026_17_cd120"]
+
+
+def test_a_district_level_must_be_federal_state_or_county(conn):
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(
+            """
+            INSERT INTO districts
+                (level, chamber, state_fips, code, geoid, name,
+                 effective_from, source, boundary)
+            VALUES
+                ('city', 'council', '17', '01', '1701', 'Ward 1',
+                 '2023-01-01', 'test',
+                 ST_Multi(ST_MakeEnvelope(-89.7, 39.7, -89.6, 39.9, 4269)));
+            """
+        )
