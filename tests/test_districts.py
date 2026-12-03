@@ -35,6 +35,42 @@ def test_scott_air_force_base_is_in_neighboring_district_12(conn):
     assert district == ("17", "12", "Congressional District 12")
 
 
+def add_state_senate_square(conn, west, south, east, north):
+    """Store a made-up state senate district: a square around the given box.
+
+    State legislative maps will share the districts table with the
+    congressional maps. The conn fixture rolls this row back after the test.
+    """
+    conn.execute(
+        """
+        INSERT INTO districts
+            (level, chamber, state_fips, code, geoid, name,
+             effective_from, source, boundary)
+        VALUES
+            ('state', 'upper', '17', '048', '17048', 'State Senate District 48',
+             '2023-01-01', 'test',
+             ST_Multi(ST_MakeEnvelope(%s, %s, %s, %s, 4269)));
+        """,
+        (west, south, east, north),
+    )
+
+
+def test_a_state_district_over_the_capitol_does_not_replace_district_13(conn):
+    add_state_senate_square(conn, -89.7, 39.7, -89.6, 39.9)
+
+    district = find_district(conn, CAPITOL_LONGITUDE, CAPITOL_LATITUDE)
+
+    assert district == ("17", "13", "Congressional District 13")
+
+
+def test_a_state_district_alone_is_not_a_congressional_district(conn):
+    add_state_senate_square(conn, -41.0, 34.0, -39.0, 36.0)
+
+    district = find_district(conn, -40.0, 35.0)
+
+    assert district is None
+
+
 def maps_containing_the_capitol(conn, on_date):
     """Return the source file of every row that holds the Capitol on a date.
 

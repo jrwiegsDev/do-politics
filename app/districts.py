@@ -10,6 +10,8 @@ FIND_DISTRICT_SQL = """
 SELECT state_fips, code, name
 FROM districts
 WHERE ST_Contains(boundary, ST_Point(%(longitude)s, %(latitude)s, 4269))
+  AND level = 'federal'
+  AND chamber = 'house'
   AND effective_from <= %(on_date)s
   AND (effective_to IS NULL OR effective_to > %(on_date)s);
 """
