@@ -77,7 +77,7 @@ def test_a_state_district_alone_is_not_a_congressional_district(conn):
 
 
 def maps_containing_the_capitol(conn, on_date):
-    """Return the source file of every row that holds the Capitol on a date.
+    """Return the source file of every congressional row that holds the Capitol on a date.
 
     find_district returns only one row, so a second map still in effect would
     go unnoticed there. This sees all of them.
@@ -86,7 +86,8 @@ def maps_containing_the_capitol(conn, on_date):
         """
         SELECT source
         FROM districts
-        WHERE ST_Contains(boundary, ST_Point(%(longitude)s, %(latitude)s, 4269))
+        WHERE level = 'federal'
+          AND ST_Contains(boundary, ST_Point(%(longitude)s, %(latitude)s, 4269))
           AND effective_from <= %(on_date)s
           AND (effective_to IS NULL OR effective_to > %(on_date)s)
         ORDER BY source;
@@ -136,7 +137,12 @@ def test_a_later_map_closes_only_the_map_still_in_effect(conn):
         assert cur.rowcount == 17
 
     ends = conn.execute(
-        "SELECT source, effective_to FROM districts GROUP BY source, effective_to"
+        """
+        SELECT source, effective_to
+        FROM districts
+        WHERE level = 'federal'
+        GROUP BY source, effective_to
+        """
     ).fetchall()
     assert sorted(ends) == [
         ("tl_2025_17_cd119", date(2027, 1, 3)),
@@ -158,10 +164,20 @@ def test_a_new_state_senate_map_closes_only_the_state_senate_map(conn):
             },
         )
 
-        assert cur.rowcount == 1
+        # Illinois's 59 state senate districts and the made-up square.
+        assert cur.rowcount == 60
 
-    # The made-up senate square is closed; the congressional map stays open.
-    assert maps_containing_the_capitol(conn, date(2027, 1, 13)) == ["tl_2026_17_cd120"]
+    # The congressional map and the state house map stay open.
+    still_open = conn.execute(
+        """
+        SELECT level, chamber, count(*)
+        FROM districts
+        WHERE effective_to IS NULL
+        GROUP BY level, chamber
+        ORDER BY level, chamber
+        """
+    ).fetchall()
+    assert still_open == [("federal", "house", 17), ("state", "lower", 118)]
 
 
 def test_a_district_level_must_be_federal_state_or_county(conn):

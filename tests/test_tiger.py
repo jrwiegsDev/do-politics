@@ -1,7 +1,8 @@
 """Tests for the shared Census TIGER/Line download.
 
-No test here touches the network: read_url is replaced with a stand-in that
-records each request and answers with a tiny zip file.
+No test here touches the network or waits: read_url is replaced with a
+stand-in that records each request and answers with a tiny zip file, and the
+pause between downloads is recorded instead of taken.
 """
 
 import io
@@ -24,7 +25,15 @@ def zip_holding(name: str) -> bytes:
 
 
 @pytest.fixture
-def downloads(monkeypatch, tmp_path):
+def pauses(monkeypatch):
+    """Record each pause fetch takes instead of waiting, and return them."""
+    taken = []
+    monkeypatch.setattr(tiger, "sleep", taken.append)
+    return taken
+
+
+@pytest.fixture
+def downloads(monkeypatch, tmp_path, pauses):
     """Save files to a temporary folder, and return the requests made."""
     requests = []
 
@@ -74,6 +83,38 @@ def test_only_the_zip_and_its_folder_are_left(downloads, tmp_path):
         "tl_2026_17_cd120",
         "tl_2026_17_cd120.zip",
     ]
+
+
+def test_each_download_is_followed_by_a_pause(downloads, pauses):
+    tiger.fetch("SLDU", "tl_2026_17_sldu", 2026)
+    tiger.fetch("SLDL", "tl_2026_17_sldl", 2026)
+
+    assert pauses == [tiger.PAUSE_SECONDS, tiger.PAUSE_SECONDS]
+
+
+def test_a_file_already_on_disk_needs_no_pause(downloads, pauses):
+    tiger.fetch("CD", "tl_2026_17_cd120", 2026)
+    tiger.fetch("CD", "tl_2026_17_cd120", 2026)
+
+    assert pauses == [tiger.PAUSE_SECONDS]
+
+
+def test_a_web_page_instead_of_a_zip_is_refused_and_not_saved(
+    monkeypatch, tmp_path, pauses
+):
+    # What the Census sent on 2026-12-03 after about 100 quick downloads:
+    # HTTP 200 with a web page, not the file.
+    def refused(request, timeout, max_bytes=None):
+        page = b"<html><head><title>Request Rejected</title></head></html>"
+        return Download(request.full_url, page)
+
+    monkeypatch.setattr(tiger, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(tiger, "read_url", refused)
+
+    with pytest.raises(tiger.NotAZipFile, match="tl_2026_29_sldl"):
+        tiger.fetch("SLDL", "tl_2026_29_sldl", 2026)
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_failed_download_leaves_nothing_behind(monkeypatch, tmp_path):
