@@ -1,10 +1,10 @@
-"""Find the district and the members of Congress for a point."""
+"""Find the districts and the members of Congress for a point."""
 
 from datetime import date
 
 import psycopg
 
-from app.districts import find_district
+from app.districts import find_district, find_state_districts
 from app.officials import find_officials
 
 
@@ -14,7 +14,7 @@ def lookup(
     latitude: float,
     on_date: date | None = None,
 ) -> dict | None:
-    """Return the district, senators and representative for a point, or None.
+    """Return the district, senators, representative and state districts for a point.
 
     None means the point is in no congressional district. A vacant House
     seat gives a result whose "representative" is None.
@@ -32,4 +32,5 @@ def lookup(
         "district": {"state_fips": state_fips, "code": code, "name": name},
         "senators": senators,
         "representative": representatives[0] if representatives else None,
+        "state_districts": find_state_districts(conn, longitude, latitude, on_date),
     }

@@ -86,6 +86,28 @@ def test_lookup_returns_the_district_senators_and_representative(
     assert body["representative"]["name"] == "Casey Rep"
 
 
+def test_lookup_also_returns_the_state_districts(client, conn, monkeypatch):
+    add(conn, seated(SENATOR_A), seated(SENATOR_B), seated(REP_13))
+    geocode_to(monkeypatch, CAPITOL)
+
+    body = client.post("/lookup", json=ADDRESS).json()
+
+    assert body["state_districts"] == [
+        {
+            "chamber": "upper",
+            "code": "048",
+            "name": "State Senate District 48",
+            "geoid": "17048",
+        },
+        {
+            "chamber": "lower",
+            "code": "096",
+            "name": "State House District 96",
+            "geoid": "17096",
+        },
+    ]
+
+
 def test_lookups_past_the_limit_get_429_and_never_reach_the_census(
     client, conn, monkeypatch
 ):

@@ -442,13 +442,19 @@ The address is four fields, not one line, so nobody has to guess where the comma
 {
   "district": {"state_fips": "17", "code": "13", "name": "Congressional District 13"},
   "senators": [{"name": "...", "party": "...", "phone": "...", "website": "..."}],
-  "representative": {"name": "...", "party": "...", "phone": "...", "website": "..."}
+  "representative": {"name": "...", "party": "...", "phone": "...", "website": "..."},
+  "state_districts": [
+    {"chamber": "upper", "code": "048", "name": "State Senate District 48", "geoid": "17048"},
+    {"chamber": "lower", "code": "096", "name": "State House District 96", "geoid": "17096"}
+  ]
 }
 ```
 
 Each senator and the representative also carry `has_photo` and `photo_credit`. When `has_photo` is true, the photo is at `/photos/{bioguide_id}.jpg`.
 
-A request runs three steps: `geocode` in `app/geocoder.py` asks the Census Geocoder for the address's coordinates, `find_district` finds the district containing that point, and `find_officials` returns who holds its seats. `lookup` in `app/lookup.py` joins the last two.
+`state_districts` lists the state legislative districts that contain the address, state senate (`upper`) first, then state house (`lower`). It is a list rather than one entry per chamber because a state house can place one address in two districts (New Hampshire's floterial districts overlap its other districts), and Nebraska's single chamber gives only an `upper` entry. The state officials who hold these seats come later.
+
+A request runs four steps: `geocode` in `app/geocoder.py` asks the Census Geocoder for the address's coordinates, `find_district` finds the congressional district containing that point, `find_officials` returns who holds its seats, and `find_state_districts` (also in `app/districts.py`) finds the state districts. `lookup` in `app/lookup.py` joins the last three.
 
 | Outcome | Response |
 |---|---|
