@@ -195,7 +195,9 @@ uv run --env-file .env python -m ingest.congressional_districts --state 17
 uv run --env-file .env python -m ingest.congressional_districts --state all
 ```
 
-The load is idempotent. A unique constraint on `(level, chamber, geoid, effective_from)` identifies a district on a given map, and the insert uses `ON CONFLICT ... DO UPDATE`, so a second run updates the same rows instead of adding duplicates. Add `--dry-run` to read the file and print the rows without writing anything.
+The download itself is shared by every kind of map in `ingest/tiger.py`: it builds the address from the TIGER release and folder (`CD` for congressional maps), sends the same User-Agent as the other loaders, tries again on a failed download, and keeps the file in `data/tiger/` so a second run does not download it again. The same module holds the insert and the statement that closes an older map.
+
+The load is idempotent. A unique constraint on `(level, chamber, geoid, effective_from)` identifies a district on a given map, and the insert uses `ON CONFLICT ... DO UPDATE`, so a second run updates the same rows instead of adding duplicates. A check constraint (`migrations/versions/0017_district_levels.py`) allows only `federal`, `state` and `county` as a district's level, and the lookup reads only federal House rows, so other maps can share the table. Add `--dry-run` to read the file and print the rows without writing anything.
 
 The loader connects with `DATABASE_URL` if it's set, and otherwise with the `POSTGRES_*` values from `.env`.
 
