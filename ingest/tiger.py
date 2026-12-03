@@ -8,6 +8,7 @@ its own shapefile fields; the download and the two SQL statements are shared.
 import urllib.request
 import zipfile
 from pathlib import Path
+from time import sleep
 
 from ingest.fetch import read_url
 from ingest.user_agent import USER_AGENT
@@ -19,6 +20,19 @@ TIGER_URL = "https://www2.census.gov/geo/tiger/TIGER{vintage}/{folder}/{name}.zi
 # is under 100 MB, so anything bigger than this is not a TIGER file.
 MAX_BYTES = 200_000_000
 TIMEOUT_SECONDS = 120
+
+# A pause after each download, so a run over every state asks the Census for
+# one file a second at most. On 2026-12-03, about 100 downloads back to back
+# made the Census refuse requests for a while.
+PAUSE_SECONDS = 1.0
+
+# Every zip file starts with these bytes.
+ZIP_SIGNATURE = b"PK\x03\x04"
+
+
+class NotAZipFile(ValueError):
+    """The Census answered with something other than the zip file asked for."""
+
 
 UPSERT_SQL = """
 INSERT INTO districts (level, chamber, state_fips, code, geoid, name, effective_from, source, boundary)
@@ -57,11 +71,18 @@ def fetch(folder: str, name: str, vintage: int) -> Path:
         url = TIGER_URL.format(vintage=vintage, folder=folder, name=name)
         request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         body = read_url(request, timeout=TIMEOUT_SECONDS, max_bytes=MAX_BYTES).body
+        # The Census answers a refused request with HTTP 200 and a web page
+        # instead of the file, so the body must look like a zip to be saved.
+        if not body.startswith(ZIP_SIGNATURE):
+            raise NotAZipFile(
+                f"{url} did not send a zip file; the Census may be refusing requests for now"
+            )
         # Written under a temporary name first, so a run that dies while
         # writing never leaves a file that looks complete to the next run.
         partial = archive.with_suffix(".part")
         partial.write_bytes(body)
         partial.rename(archive)
+        sleep(PAUSE_SECONDS)
     if not extracted.exists():
         with zipfile.ZipFile(archive) as zf:
             zf.extractall(extracted)

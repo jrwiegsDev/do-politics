@@ -195,7 +195,7 @@ uv run --env-file .env python -m ingest.congressional_districts --state 17
 uv run --env-file .env python -m ingest.congressional_districts --state all
 ```
 
-The download itself is shared by every kind of map in `ingest/tiger.py`: it builds the address from the TIGER release and folder (`CD` for congressional maps), sends the same User-Agent as the other loaders, tries again on a failed download, and keeps the file in `data/tiger/` so a second run does not download it again. The same module holds the insert and the statement that closes an older map.
+The download itself is shared by every kind of map in `ingest/tiger.py`: it builds the address from the TIGER release and folder (`CD` for congressional maps), sends the same User-Agent as the other loaders, tries again on a failed download, and keeps the file in `data/tiger/` so a second run does not download it again. It waits a second after each download, so a run over every state asks the Census for at most one file a second, and it refuses to save anything that is not a zip file: when the Census refuses requests, it answers with a web page and a success status instead of the file. The same module holds the insert and the statement that closes an older map.
 
 The load is idempotent. A unique constraint on `(level, chamber, geoid, effective_from)` identifies a district on a given map, and the insert uses `ON CONFLICT ... DO UPDATE`, so a second run updates the same rows instead of adding duplicates. A check constraint (`migrations/versions/0017_district_levels.py`) allows only `federal`, `state` and `county` as a district's level, and the lookup reads only federal House rows, so other maps can share the table. Add `--dry-run` to read the file and print the rows without writing anything.
 
@@ -220,6 +220,36 @@ uv run --env-file .env python -m ingest.congressional_districts --state all --vi
 Loading a newer map closes the state's older one in the same transaction: the older rows get an `effective_to` equal to the new `effective_from`. Because `effective_to` is exclusive, the old map answers through 2027-01-02 and the new one from 2027-01-03, with no day on which a point falls in two districts or in none. A state that did not redraw still gets new rows, identical to the old ones, so every state switches on the same day.
 
 The Census publishes the map a legislature enacted, even when the courts kept it from being used, so each redrawn state's file is checked against the map its election actually used. `WRONG_MAP_FILES` lists the files that fail that check, and the loader skips them, leaving the state's older map in effect. Missouri's file for the 120th Congress holds its 2025 map, which a referendum petition suspended; the U.S. Supreme Court ordered the 2022 map used for the 2026 election.
+
+### State legislative districts
+
+`ingest/state_legislative_districts.py` loads each state's senate and house maps from the Census TIGER/Line state legislative district files (`SLDU` and `SLDL`) into the same `districts` table, with `level` set to `state` and `chamber` set to `upper` or `lower`. It skips the water areas the Census marks as no district, and Nebraska's house file, because Nebraska's legislature has one chamber (stored as `upper`). DC and the territories are not loaded yet.
+
+```
+uv run --env-file .env python -m ingest.state_legislative_districts --state 17
+uv run --env-file .env python -m ingest.state_legislative_districts --state all
+```
+
+The site answers state districts from 2025-01-01 (`FIRST_DATE`) on; older maps were never loaded. A chamber whose newest map differs from the one before it switches maps on the day the first legislature elected under the new map takes office: its older map is loaded from `FIRST_DATE` with `--vintage 2025`, and the newest one from its date in `SEATING_DATES`, closing the older one as the congressional maps do. The Census names three states with new plans in its 2026 files, and each date comes from that state's law or record:
+
+| Chamber | New map from |
+|---|---|
+| Michigan Senate | 2027-01-01 |
+| Minnesota Senate and House | 2027-01-04 |
+| Mississippi Senate and House (court-ordered, after the 2025 special elections) | 2026-01-06 |
+
+```
+uv run --env-file .env python -m ingest.state_legislative_districts --state 26 --chamber upper --vintage 2025
+uv run --env-file .env python -m ingest.state_legislative_districts --state 27 --vintage 2025
+uv run --env-file .env python -m ingest.state_legislative_districts --state 28 --vintage 2025
+uv run --env-file .env python -m ingest.state_legislative_districts --state all
+```
+
+`--compare 2025 2026` reports which districts differ between two releases, without writing anything: for each district it measures the area that moved in or out (`ST_SymDifference`, on a read-only connection) as a share of the district. The Census redraws lines slightly differently from one release to the next even when no map changed, so a district counts as changed only when more than 0.1% of its area moved. Small differences in other states are those geography updates, not new plans; the Census's own list of changed plans decides which chambers switch. One chamber's failure, such as a refused download, is reported and the run goes on to the rest.
+
+```
+uv run --env-file .env python -m ingest.state_legislative_districts --state all --compare 2025 2026
+```
 
 ## Officials
 

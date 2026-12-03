@@ -8,6 +8,7 @@ from alembic import command
 from alembic.config import Config
 
 from app.ratelimit import lookup_limiter
+from ingest import state_legislative_districts
 from ingest.congressional_districts import effective_from_for, load_state
 from ingest.db import connect
 
@@ -54,6 +55,15 @@ def database():
                 load_state(
                     conn, next_name, NEXT_VINTAGE, NEXT_CONGRESS, NEXT_CONGRESS_SEATED
                 )
+                # Illinois's state senate and house maps share the table.
+                for chamber in ("upper", "lower"):
+                    state_legislative_districts.load_state(
+                        conn,
+                        ILLINOIS,
+                        chamber,
+                        state_legislative_districts.NEWEST_VINTAGE,
+                        state_legislative_districts.FIRST_DATE,
+                    )
 
             yield
 
@@ -65,7 +75,8 @@ def conn(database):
     """Give each test its own connection to the test database.
 
     Whatever a test writes is rolled back afterwards, so every test starts
-    from the same data: the schema plus Illinois's districts.
+    from the same data: the schema plus Illinois's congressional, state
+    senate and state house districts.
     """
     with connect() as conn:
         yield conn
