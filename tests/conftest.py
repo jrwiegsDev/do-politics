@@ -112,6 +112,7 @@ def committing_conn(conn):
     conn.execute("DELETE FROM members")
     # Their holders and action links go with them (ON DELETE CASCADE).
     conn.execute("DELETE FROM state_offices")
+    conn.execute("DELETE FROM state_district_names")
     conn.execute("DELETE FROM ingestion_runs WHERE id > %s", [last_run_id])
     conn.commit()
 

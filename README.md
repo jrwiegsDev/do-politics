@@ -273,7 +273,7 @@ The load is idempotent, keyed on the member's Bioguide ID, which stays the same 
 
 ## State offices
 
-Each state's elected offices come from [state-officeholders](https://github.com/jrwiegsDev/state-officeholders), a public, hand-sourced dataset built alongside DoPolitics: one YAML file per state listing every elected office (title, category, seats, statewide or by district, partisan or not, contested or retention, term length, official action links, sources) and the people holding the offices that Open States does not cover. `migrations/versions/0018_state_offices.py` adds three tables: `state_offices`, `state_officials` and `state_action_links`.
+Each state's elected offices come from [state-officeholders](https://github.com/jrwiegsDev/state-officeholders), a public, hand-sourced dataset built alongside DoPolitics: one YAML file per state listing every elected office (title, category, seats, statewide or by district, partisan or not, contested or retention, term length, official action links, sources) and the people holding the offices that Open States does not cover. `migrations/versions/0018_state_offices.py` adds three tables: `state_offices`, `state_officials` and `state_action_links`. `0019_state_official_districts_and_contacts.py` lets one holder cover several districts (`district_codes`, a list, for a New Hampshire floterial district drawn over several base districts), adds contact fields (phone, office address, email, website, contact form), lets `started_on` be empty for a holder whose source gives no start date, and adds `state_district_names`.
 
 `ingest/curated_offices.py` loads it:
 
@@ -284,7 +284,26 @@ uv run --env-file .env python -m ingest.curated_offices
 1. GitHub's API names the newest commit on the repository's `main`, and the archive of exactly that commit is downloaded (with our User-Agent, a pause, and a check that the answer is a `.tar.gz`, not an error page).
 2. Only `data/<state>.yaml` files are read, in memory; the archive is never unpacked to disk.
 3. Each file is checked with the repository's own rules: the `state-officeholders` package is a dependency, installed from GitHub at the commit pinned in `[tool.uv.sources]`, so both projects check a file the same way.
-4. Each state is loaded in its own transaction and recorded as its own run, with the commit in its source (`9fcb0d4c08fb/il.yaml`). Offices are upserted, offices no longer in the file are deleted along with their holders and links, links are replaced, and holders from the file are upserted while ones no longer listed are removed. Holders loaded from Open States are never touched by this job.
+4. Each state is loaded in its own transaction and recorded as its own run, with the commit in its source (`bb4a74f9325f/il.yaml`). Offices are upserted, offices no longer in the file are deleted along with their holders and links, links are replaced, and holders from the file are upserted while ones no longer listed are removed. Holders loaded from Open States are never touched by this job. The file's district names (how Open States writes a district that is not a plain number, such as Massachusetts's "First Essex") replace the state's rows in `state_district_names`, for the next step.
+
+The download code is shared with the Open States loader in `ingest/github_archive.py`.
+
+### Legislators and statewide officials from Open States
+
+`ingest/openstates_people.py` fills the offices that state-officeholders marks `holders_from: openstates` (legislators, governors, and in most states the lieutenant governor and attorney general) from [Open States](https://github.com/openstates/people), a public-domain dataset with one YAML file per person:
+
+```
+uv run --env-file .env python -m ingest.openstates_people
+```
+
+1. The archive of the newest commit of `openstates/people` is downloaded the same way, and only `data/<state>/legislature/` and `data/<state>/executive/` are read, in memory. Former members (`retired/`) and committees are left out.
+2. Each person's file is checked with a Pydantic model of the fields used; fields Open States adds later are ignored.
+3. A role is current from its `start_date` until (not on) its `end_date`. Each current role is matched to an office: `upper`, `lower` and Nebraska's `legislature` to the state's legislature offices, and `governor`, `lt_governor`, `attorney general`, `secretary of state`, `auditor` and `treasurer` to the office of that name. A role with no elected office in the state's file, such as Texas's appointed Secretary of State, is skipped and counted.
+4. A legislator's district is placed on today's map: a name listed in `state_district_names` takes the codes listed there (a list empty but for a note is a seat with no district, such as Maine's nonvoting tribal seats, and is left out); any other district is a number padded to the map's three characters (`7` is `007`, `4A` is `04A`).
+5. Party names follow the federal data ("Democratic" is stored as "Democrat"); a nonpartisan office stores none. Contacts prefer the capitol office. Website and contact form links are kept only if they start with `https://` or `http://`, since they are shown as links and anyone can propose changes to Open States.
+6. Each state is loaded in its own transaction and recorded as its own run (`aaaaaaaaaaaa/il`). Its Open States holders are upserted and the ones no longer listed are removed; curated holders are never touched. Each holder's sources start with the Open States file at that commit.
+
+A state fails, keeping the rows it had while the others load, when a district is not on today's map, when an office marked `openstates` has nobody in Open States (the fix is to mark it `curated` in state-officeholders and list the holder there), or when a person's file breaks the model. Every problem in the state is listed in the run's error.
 
 A state whose file breaks a rule keeps the rows it had, the other states still load, and the run fails naming the field (`ValueError: offices.0.seats: Input should be greater than or equal to 1`). New data reaches the site with the next run and needs no deploy; a change to the file format reaches DoPolitics only when the pinned commit is moved forward in a pull request here. [docs/operations.md](docs/operations.md) has the steps for each.
 
@@ -739,6 +758,7 @@ After that, `git commit` runs the checks first and stops if one fails, so a mist
 | [unitedstates/images](https://github.com/unitedstates/images) | Members' photos (public domain) |
 | [House Clerk](https://clerk.house.gov/) / [Senate.gov](https://www.senate.gov/) | Roll-call votes |
 | [state-officeholders](https://github.com/jrwiegsDev/state-officeholders) | Each state's elected offices, and the people in the ones Open States does not cover (public domain, hand-sourced) |
+| [Open States](https://github.com/openstates/people) | Sitting state legislators, governors and other statewide officials, with contacts (public domain) |
 
 The loaders download every source through `read_url()` in `ingest/fetch.py`, which tries a request up to four times when the failure is likely to pass: a dropped connection, a timeout, `429 Too Many Requests`, a `5xx` server error, or `403`, which Senate.gov sometimes returns for a file it serves a minute later. One attempt is the whole download: connecting, the status and headers, and reading the body to the end. A server that stalls or hangs up halfway through the body is tried again like one that never answered; on 2026-11-18 a Congress.gov answer stalled after its headers, when the body was still read outside the retry, and stopped the nightly bills run. It waits about 1, 2, then 4 seconds between tries, plus up to a second of random jitter. Any other status, such as `404`, fails at once. A caller can cap a download's size (`max_bytes`, which the photo loader sets to 1 MB): only one byte past the cap is read, and a larger body is refused without retrying. Each retry writes one warning line, so a run that recovered from failures can be told apart from one that was only slow:
 
