@@ -54,7 +54,15 @@ Rewrites come first, then drafts, with `[1 of N]` showing how many are waiting. 
 
 A deploy (any merged pull request) closes every SSH session. If a session drops, wait for the deploy to finish, connect again and run `review` again: it picks up with whatever is still a draft, and at most the draft on screen was undecided.
 
-`render ssh dopolitics --ephemeral` starts a separate copy of the service from the latest build instead: it serves no traffic, is deleted on `exit`, and is billed for the connection time at the service's rate. It talks to the same database, so decisions made there go live too. Use it if deploys keep closing sessions.
+`render ssh dopolitics --ephemeral` starts a separate copy of the service from the latest build instead: it serves no traffic, is deleted on `exit`, and is billed for the connection time at the service's rate. It talks to the same database, so decisions made there go live too. Use it if deploys keep closing sessions, and for long jobs (such as loading every state's maps), so the live instance keeps serving visitors on its own.
+
+An ephemeral copy has the code but not the installed packages: its `.venv` holds only `pip` (found 2026-12-03), so `uv run --no-sync python -m ...` fails with `ModuleNotFoundError: No module named 'psycopg'`. In the copy, first run
+
+```
+uv sync --frozen --no-dev
+```
+
+which installs exactly the versions in `uv.lock`, without test tools, in about a minute, and is deleted with the copy on `exit`. Then run commands as `python -m ...`.
 
 Use the shell only for what is planned. It can run anything the app can, including the loaders and migrations.
 
@@ -312,6 +320,12 @@ Nothing is lost. The votes saved before it are kept, the other chamber still loa
 2. If the page is up now, leave it for the next night, or open `load-votes` and click **Trigger Run** to catch up now.
 3. If it is still missing, check the chamber's own list of votes ([Senate](https://www.senate.gov/legislative/votes_new.htm), [House](https://clerk.house.gov/Votes)) to see whether the vote is shown there. Each night fails the same way, with the email, until the chamber posts it. If it stays missing for a week, write to the chamber's webmaster with the address.
 
+## Deploy order: cron jobs can get new code before the migration runs
+
+A merge to `main` reaches the services in two ways. When `render.yaml` changed, Render's Blueprint sync deploys the changed cron jobs at once. The web service deploys after CI passes, and its pre-deploy step runs `alembic upgrade head`. So for a few minutes a cron job can have code that expects a migration the database does not have yet. On 2026-12-03 (#100), `load-state-officials` had the new code at 01:54 UTC and migration 0019 ran at 01:57.
+
+Nothing is scheduled close to a merge, so the nightly runs are not at risk. After a merge that adds a migration, wait until the `dopolitics` deploy is **Live** (its pre-deploy log shows `Running upgrade ...`) before clicking **Trigger Run** on any job. A run started too early fails and rolls back; run it again once the deploy is live.
+
 ## State offices: keeping state-officeholders and DoPolitics in step
 
 DoPolitics loads each state's offices every night from the newest commit of [state-officeholders](https://github.com/jrwiegsDev/state-officeholders) (`ingest/curated_offices.py`), and checks each file with the rules from the `state-officeholders` package, which is pinned to one commit in `pyproject.toml` (`[tool.uv.sources]`) and `uv.lock`. The same job (`load-state-officials`) then loads the legislators and statewide officials Open States lists for the offices marked `holders_from: openstates` (`ingest/openstates_people.py`). The site only ever reads DoPolitics's own database, so nothing in either repository can stop a lookup.
@@ -336,6 +350,23 @@ The order matters:
 
    Run the tests, open a pull request, merge; Render deploys.
 3. Only then start using the field in the state files.
+
+### Loading state legislative maps in production
+
+The Open States step places each legislator on the state senate and house maps in the `districts` table, so a state's maps must be loaded before its legislators can be. They were first loaded in production on 2026-12-03, for every state except Missouri's house, whose file the Census refused that day. Load a missing map, or a new Census release, from an ephemeral copy (see [Reviewing summaries on Render](#reviewing-summaries-on-render)):
+
+1. `render ssh dopolitics --ephemeral`
+2. `uv sync --frozen --no-dev`
+3. One state and chamber, such as Missouri's house:
+
+   ```
+   python -m ingest.state_legislative_districts --state 29 --chamber lower
+   ```
+
+   or every state with `--state all` (a few minutes; one line per file, and a refused file fails alone while the rest load). The README's state maps section lists the extra steps for a chamber whose map changes on a seating day.
+4. `exit`
+
+Loading the same map again updates its rows in place (an upsert on level, chamber, GEOID and start date) rather than adding new ones.
 
 ### When the state offices job fails on a state file
 
