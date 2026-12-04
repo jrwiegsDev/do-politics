@@ -10,14 +10,8 @@ Usage:
     uv run --env-file .env python -m ingest.curated_offices
 """
 
-import io
-import json
 import re
 import sys
-import tarfile
-import urllib.request
-from pathlib import PurePosixPath
-from time import sleep
 
 import yaml
 from psycopg.types.json import Jsonb
@@ -25,33 +19,20 @@ from pydantic import ValidationError
 from state_officeholders.models import StateFile
 
 from ingest.db import connect
-from ingest.fetch import read_url
+from ingest.github_archive import download, latest_commit, read_files
 from ingest.logs import configure_logging
 from ingest.runs import record_run
 from ingest.states import FIPS_BY_POSTAL
-from ingest.user_agent import USER_AGENT
 
 JOB = "curated_offices"
 REPO = "jrwiegsDev/state-officeholders"
-COMMIT_URL = f"https://api.github.com/repos/{REPO}/commits/main"
-ARCHIVE_URL = "https://codeload.github.com/{repo}/tar.gz/{sha}"
 
 # The archive is a few hundred kilobytes; anything near this is not it.
 MAX_BYTES = 50_000_000
 # One state file is a few kilobytes.
 MAX_FILE_BYTES = 1_000_000
-TIMEOUT_SECONDS = 60
-# A pause after the download, the same courtesy as the other loaders.
-PAUSE_SECONDS = 1.0
 
-# A .tar.gz starts with the gzip signature.
-GZIP_SIGNATURE = b"\x1f\x8b"
-FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 STATE_FILE_NAME = re.compile(r"^[a-z]{2}\.yaml$")
-
-
-class NotAnArchive(ValueError):
-    """GitHub answered with something other than the archive asked for."""
 
 
 UPSERT_OFFICE_SQL = """
@@ -96,14 +77,14 @@ VALUES (%(office_id)s, %(position)s, %(label)s, %(url)s);
 
 UPSERT_HOLDER_SQL = """
 INSERT INTO state_officials
-    (person_id, office_id, district_code, seat_label, name, party, started_on,
+    (person_id, office_id, district_codes, seat_label, name, party, started_on,
      term_ends_on, next_election, next_election_kind, source, source_urls)
 VALUES
-    (%(person_id)s, %(office_id)s, %(district_code)s, %(seat_label)s, %(name)s,
+    (%(person_id)s, %(office_id)s, %(district_codes)s, %(seat_label)s, %(name)s,
      %(party)s, %(started_on)s, %(term_ends_on)s, %(next_election)s,
      %(next_election_kind)s, 'curated', %(source_urls)s)
 ON CONFLICT (person_id, office_id) DO UPDATE SET
-    district_code = EXCLUDED.district_code,
+    district_codes = EXCLUDED.district_codes,
     seat_label = EXCLUDED.seat_label,
     name = EXCLUDED.name,
     party = EXCLUDED.party,
@@ -124,51 +105,30 @@ WHERE holder.office_id = office.id
   AND NOT (holder.person_id = ANY(%(person_ids)s));
 """
 
+DELETE_DISTRICT_NAMES_SQL = """
+DELETE FROM state_district_names
+WHERE state_fips = %(state_fips)s;
+"""
 
-def github_request(url: str) -> urllib.request.Request:
-    """Return a request with our User-Agent, which GitHub's API requires."""
-    headers = {"User-Agent": USER_AGENT, "Accept": "application/vnd.github+json"}
-    return urllib.request.Request(url, headers=headers)
-
-
-def latest_commit() -> str:
-    """Return the full id of the newest commit on the repository's main branch."""
-    body = read_url(github_request(COMMIT_URL), timeout=TIMEOUT_SECONDS).body
-    sha = json.loads(body).get("sha", "")
-    if not FULL_SHA.match(sha):
-        raise ValueError(f"GitHub's answer is not a commit id: {sha!r}")
-    return sha
+INSERT_DISTRICT_NAME_SQL = """
+INSERT INTO state_district_names
+    (state_fips, chamber, name, codes, seat_label, note, source)
+VALUES
+    (%(state_fips)s, %(chamber)s, %(name)s, %(codes)s, %(seat_label)s, %(note)s,
+     %(source)s);
+"""
 
 
-def download(sha: str) -> bytes:
-    """Download the repository's .tar.gz archive at one commit."""
-    url = ARCHIVE_URL.format(repo=REPO, sha=sha)
-    body = read_url(github_request(url), TIMEOUT_SECONDS, MAX_BYTES).body
-    sleep(PAUSE_SECONDS)
-    if not body.startswith(GZIP_SIGNATURE):
-        raise NotAnArchive(f"{url} did not send a .tar.gz archive")
-    return body
+def state_file_name(parts: tuple[str, ...]) -> str | None:
+    """Pick data/<state>.yaml, directly inside data/, and keep its file name."""
+    if len(parts) == 2 and parts[0] == "data" and STATE_FILE_NAME.match(parts[1]):
+        return parts[1]
+    return None
 
 
 def state_files(archive: bytes) -> dict[str, bytes]:
-    """Return each data/<state>.yaml in the archive, by file name.
-
-    The archive is read in memory and never unpacked to disk, so a strange
-    path inside it cannot write anywhere. Only regular files directly inside
-    the top folder's data/ are read.
-    """
-    files = {}
-    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
-        for member in tar.getmembers():
-            parts = PurePosixPath(member.name).parts
-            if not member.isfile() or len(parts) != 3 or parts[1] != "data":
-                continue
-            if not STATE_FILE_NAME.match(parts[2]) or member.size > MAX_FILE_BYTES:
-                continue
-            extracted = tar.extractfile(member)
-            if extracted is not None:
-                files[parts[2]] = extracted.read()
-    return files
+    """Return each data/<state>.yaml in the archive, by file name."""
+    return read_files(archive, state_file_name, MAX_FILE_BYTES)
 
 
 def parse(name: str, content: bytes) -> StateFile:
@@ -198,7 +158,7 @@ def parse(name: str, content: bytes) -> StateFile:
 
 
 def load_state(conn, state_file: StateFile, sha: str) -> int:
-    """Write one state's offices, links and curated holders. Returns rows written.
+    """Write one state's offices, links, holders and district names. Returns rows.
 
     Runs inside the caller's transaction, so the state changes all at once
     or not at all.
@@ -248,7 +208,7 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
             holder_row = {
                 "person_id": holder.id,
                 "office_id": office_ids[holder.office],
-                "district_code": holder.district,
+                "district_codes": [holder.district] if holder.district else None,
                 "seat_label": holder.seat,
                 "name": holder.name,
                 "party": holder.party,
@@ -268,6 +228,22 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                 "person_ids": [holder.id for holder in state_file.holders],
             },
         )
+
+        # The Open States loader reads these to place each legislator.
+        cur.execute(DELETE_DISTRICT_NAMES_SQL, {"state_fips": state_fips})
+        for chamber, entries in state_file.district_names.items():
+            for entry in entries:
+                district_name = {
+                    "state_fips": state_fips,
+                    "chamber": chamber,
+                    "name": entry.name,
+                    "codes": list(entry.codes),
+                    "seat_label": entry.seat,
+                    "note": entry.note,
+                    "source": sha,
+                }
+                cur.execute(INSERT_DISTRICT_NAME_SQL, district_name)
+                written += 1
     return written
 
 
@@ -293,8 +269,8 @@ def load(conn, files: dict[str, bytes], sha: str) -> list[str]:
 
 def main() -> None:
     configure_logging()
-    sha = latest_commit()
-    files = state_files(download(sha))
+    sha = latest_commit(REPO)
+    files = state_files(download(REPO, sha, MAX_BYTES))
     print(f"{len(files)} state files at {REPO}@{sha[:12]}")
     with connect() as conn:
         failed = load(conn, files, sha)

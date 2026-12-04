@@ -252,7 +252,7 @@ requires-dist = [
     { name = "pyshp", specifier = ">=3.1.9" },
     { name = "python-multipart", specifier = ">=0.0.34" },
     { name = "pyyaml", specifier = ">=6.0.3" },
-    { name = "state-officeholders", git = "https://github.com/jrwiegsDev/state-officeholders?rev=9fcb0d4c08fb3ee5c58947345bcab441b08dda70" },
+    { name = "state-officeholders", git = "https://github.com/jrwiegsDev/state-officeholders?rev=bb4a74f9325f8f96be582eba02bb8cc478c0fef5" },
     { name = "uvicorn", specifier = ">=0.54.0" },
 ]
 
@@ -1150,7 +1150,7 @@ wheels = [
 [[package]]
 name = "state-officeholders"
 version = "0.1.0"
-source = { git = "https://github.com/jrwiegsDev/state-officeholders?rev=9fcb0d4c08fb3ee5c58947345bcab441b08dda70#9fcb0d4c08fb3ee5c58947345bcab441b08dda70" }
+source = { git = "https://github.com/jrwiegsDev/state-officeholders?rev=bb4a74f9325f8f96be582eba02bb8cc478c0fef5#bb4a74f9325f8f96be582eba02bb8cc478c0fef5" }
 dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },

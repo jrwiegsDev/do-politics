@@ -314,7 +314,7 @@ Nothing is lost. The votes saved before it are kept, the other chamber still loa
 
 ## State offices: keeping state-officeholders and DoPolitics in step
 
-DoPolitics loads each state's offices every night from the newest commit of [state-officeholders](https://github.com/jrwiegsDev/state-officeholders) (`ingest/curated_offices.py`), and checks each file with the rules from the `state-officeholders` package, which is pinned to one commit in `pyproject.toml` (`[tool.uv.sources]`) and `uv.lock`. The site only ever reads DoPolitics's own database, so nothing in that repository can stop a lookup.
+DoPolitics loads each state's offices every night from the newest commit of [state-officeholders](https://github.com/jrwiegsDev/state-officeholders) (`ingest/curated_offices.py`), and checks each file with the rules from the `state-officeholders` package, which is pinned to one commit in `pyproject.toml` (`[tool.uv.sources]`) and `uv.lock`. The same job (`load-state-officials`) then loads the legislators and statewide officials Open States lists for the offices marked `holders_from: openstates` (`ingest/openstates_people.py`). The site only ever reads DoPolitics's own database, so nothing in either repository can stop a lookup.
 
 ### Changing data (a new officeholder, a fixed date, a new state)
 
@@ -349,6 +349,20 @@ That state kept the rows it had, and every other state loaded. Nothing on the si
 
 - If the field is one DoPolitics does not know yet (`Extra inputs are not permitted`), the file uses a format change before DoPolitics took it: finish step 2 above.
 - Otherwise the file breaks a rule. Fix it in a state-officeholders pull request; its CI shows the same error. The next run loads it.
+
+### When the Open States step fails on a state
+
+The second step runs even if the first one failed on a state, and the job shows **Failed run** if either step failed. The Open States step's lines in **Logs** look like:
+
+```
+FAILED IL: governor: Open States lists nobody in this office; Sam Senator: upper district '60' is not on the map (060)
+```
+
+That state kept the holders it had, and every other state loaded. Every problem in the state is listed, so one run shows them all. By kind:
+
+- **`Open States lists nobody in this office`:** Open States has no current holder (it lists no Illinois Secretary of State, and a governor's role can end on inauguration day before the new term is added). If it is a gap that will last, mark the office `holders_from: curated` in state-officeholders and list the holder there; otherwise the next night's run usually loads it.
+- **`... is not on the map`:** the district is not on today's map in the `districts` table. Either that state's map is not loaded (load it with `ingest.state_legislative_districts`; see the README), or Open States writes the district as a name: add it to the state's `district_names` in state-officeholders.
+- **A file path and a field (`il/legislature/x.yml: id: ...`):** a person's file in Open States does not have a field the loader needs. It is usually fixed upstream within days; until then the state keeps its rows.
 
 ## January 3, 2027: a new Congress
 

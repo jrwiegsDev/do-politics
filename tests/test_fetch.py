@@ -381,9 +381,14 @@ def test_a_loader_sends_its_log_lines_to_standard_output(monkeypatch):
 
 def test_every_loader_that_fetches_sets_up_its_log_lines():
     ingest = Path(__file__).resolve().parent.parent / "ingest"
-    # A loader can call read_url itself, or download through ingest.tiger,
-    # which calls it; either way its retries must reach the logs.
-    downloads = ("from ingest.fetch import read_url", "from ingest.tiger import")
+    # A loader can call read_url itself, or download through ingest.tiger or
+    # ingest.github_archive, which call it; either way its retries must reach
+    # the logs.
+    downloads = (
+        "from ingest.fetch import read_url",
+        "from ingest.tiger import",
+        "from ingest.github_archive import",
+    )
     loaders = [
         path
         for path in ingest.glob("*.py")
@@ -402,6 +407,7 @@ def test_every_loader_that_fetches_sets_up_its_log_lines():
         "curated_offices.py",
         "members.py",
         "officials.py",
+        "openstates_people.py",
         "photos.py",
         "state_legislative_districts.py",
         "votes.py",

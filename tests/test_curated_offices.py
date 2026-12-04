@@ -1,19 +1,17 @@
 """Tests for the loader of state offices from the state-officeholders repository.
 
-No test here touches the network: archives are built in memory, and the
-download functions are tested with read_url replaced.
+No test here touches the network: archives are built in memory. The download
+functions are shared with the Open States loader and tested in
+test_github_archive.py.
 """
 
 import io
 import tarfile
-import urllib.request
 
 import pytest
 from helpers import last_run
 
 from ingest import curated_offices
-from ingest.fetch import Download
-from ingest.user_agent import USER_AGENT
 
 SHA = "9fcb0d4c08fb3ee5c58947345bcab441b08dda70"
 TOP = "jrwiegsDev-state-officeholders-9fcb0d4"
@@ -207,14 +205,80 @@ def test_a_state_loads_its_offices_links_and_holders(committing_conn):
     holders = rows(
         committing_conn,
         """
-        SELECT person_id::text, district_code, name, next_election_kind, source
+        SELECT person_id::text, district_codes, name, next_election_kind, source
         FROM state_officials ORDER BY name
         """,
     )
     assert holders == [
         (COMPTROLLER_ID, None, "Alex Comptroller", None, "curated"),
-        (JUSTICE_ID, "2", "Blake Justice", "retention", "curated"),
+        (JUSTICE_ID, ["2"], "Blake Justice", "retention", "curated"),
     ]
+
+
+HOUSE = """\
+  - slug: state-house
+    title: State Representative
+    category: legislature
+    seats: 1
+    districts: lower
+    partisan: true
+    selection: contested
+    term_years: 2
+    holders_from: openstates
+    sources:
+      - https://example.gov/house
+"""
+DISTRICT_NAMES = """\
+district_names:
+  lower:
+    - name: First Cook
+      codes: ["001", "002"]
+    - name: 10A
+      codes: ["010"]
+      seat: Seat A
+    - name: Tribal seat
+      codes: []
+      note: A nonvoting seat with no district on the map.
+"""
+
+
+def test_a_states_district_names_are_saved_for_the_open_states_loader(
+    committing_conn,
+):
+    with_names = illinois(offices=(GOVERNOR, HOUSE), holders=()) + DISTRICT_NAMES
+
+    curated_offices.load(committing_conn, {"il.yaml": with_names.encode()}, SHA)
+
+    names = rows(
+        committing_conn,
+        """
+        SELECT state_fips, chamber, name, codes, seat_label, note, source
+        FROM state_district_names ORDER BY name
+        """,
+    )
+    assert names == [
+        ("17", "lower", "10A", ["010"], "Seat A", None, SHA),
+        ("17", "lower", "First Cook", ["001", "002"], None, None, SHA),
+        (
+            "17",
+            "lower",
+            "Tribal seat",
+            [],
+            None,
+            "A nonvoting seat with no district on the map.",
+            SHA,
+        ),
+    ]
+
+
+def test_district_names_are_replaced_on_each_load(committing_conn):
+    with_names = illinois(offices=(GOVERNOR, HOUSE), holders=()) + DISTRICT_NAMES
+    curated_offices.load(committing_conn, {"il.yaml": with_names.encode()}, SHA)
+    without = illinois(offices=(GOVERNOR, HOUSE), holders=())
+
+    curated_offices.load(committing_conn, {"il.yaml": without.encode()}, SHA)
+
+    assert rows(committing_conn, "SELECT count(*) FROM state_district_names") == [(0,)]
 
 
 def test_loading_twice_changes_nothing(committing_conn):
@@ -301,64 +365,3 @@ def test_one_broken_state_leaves_its_rows_alone_and_the_others_load(
     # record_run stores the error's type in front of its message.
     assert run["error"].startswith("ValueError: offices.0.seats: ")
     assert "FAILED tx.yaml: offices.0.seats: " in capsys.readouterr().out
-
-
-# Downloading
-
-
-def test_the_latest_commit_comes_from_githubs_api(monkeypatch):
-    asked = []
-
-    def fake_read_url(request, timeout, max_bytes=None):
-        asked.append(request)
-        return Download(request.full_url, f'{{"sha": "{SHA}"}}'.encode())
-
-    monkeypatch.setattr(curated_offices, "read_url", fake_read_url)
-
-    assert curated_offices.latest_commit() == SHA
-    assert asked[0].full_url == curated_offices.COMMIT_URL
-    assert asked[0].get_header("User-agent") == USER_AGENT
-
-
-def test_the_archive_is_downloaded_for_that_exact_commit(monkeypatch):
-    asked = []
-    body = archive({"data/il.yaml": ILLINOIS})
-
-    def fake_read_url(request, timeout, max_bytes=None):
-        asked.append(request)
-        return Download(request.full_url, body)
-
-    monkeypatch.setattr(curated_offices, "read_url", fake_read_url)
-    monkeypatch.setattr(curated_offices, "sleep", lambda seconds: None)
-
-    assert curated_offices.download(SHA) == body
-    assert asked[0].full_url.endswith(f"/tar.gz/{SHA}")
-
-
-def test_a_web_page_instead_of_an_archive_is_refused(monkeypatch):
-    def refused(request, timeout, max_bytes=None):
-        return Download(request.full_url, b"<html>Request Rejected</html>")
-
-    monkeypatch.setattr(curated_offices, "read_url", refused)
-    monkeypatch.setattr(curated_offices, "sleep", lambda seconds: None)
-
-    with pytest.raises(curated_offices.NotAnArchive):
-        curated_offices.download(SHA)
-
-
-def test_a_commit_that_is_not_a_full_sha_is_refused(monkeypatch):
-    def odd_answer(request, timeout, max_bytes=None):
-        return Download(request.full_url, b'{"sha": "main"}')
-
-    monkeypatch.setattr(curated_offices, "read_url", odd_answer)
-
-    with pytest.raises(ValueError, match="not a commit"):
-        curated_offices.latest_commit()
-
-
-def test_github_requests_carry_our_user_agent_and_ask_for_json():
-    request = curated_offices.github_request(curated_offices.COMMIT_URL)
-
-    assert isinstance(request, urllib.request.Request)
-    assert request.get_header("User-agent") == USER_AGENT
-    assert request.get_header("Accept") == "application/vnd.github+json"

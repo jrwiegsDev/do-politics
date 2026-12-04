@@ -1,0 +1,483 @@
+"""Tests for the loader of state officeholders from Open States.
+
+No test touches the network. Offices come from a made-up Illinois file loaded
+by the curated loader, as the nightly job does; districts are Illinois's real
+senate and house maps in the test database; people are made-up Open States
+files.
+"""
+
+import io
+import tarfile
+from datetime import date
+
+import pytest
+from helpers import last_run
+
+from ingest import curated_offices, openstates_people
+from ingest.openstates_people import ContactOffice, Link, Party, Person, Role
+
+SHA = "a" * 40
+CURATED_SHA = "b" * 40
+TODAY = date(2026, 12, 3)
+
+GOVERNOR_ID = "db3adc7a-d2f8-4e61-a017-bf5d3804ba33"
+SENATOR_ID = "a76e0c0e-81d3-4f3b-8cc8-b8360d3cecb4"
+REP_ID = "65ee6848-68bd-430d-890c-a121fb6e8577"
+
+ILLINOIS = """\
+state: IL
+offices:
+  - slug: governor
+    title: Governor
+    category: statewide
+    seats: 1
+    partisan: true
+    selection: contested
+    term_years: 4
+    holders_from: openstates
+    sources: [https://example.gov/governor]
+  - slug: state-senate
+    title: State Senator
+    category: legislature
+    seats: 1
+    districts: upper
+    partisan: true
+    selection: contested
+    term_years: 4
+    holders_from: openstates
+    sources: [https://example.gov/senate]
+  - slug: state-house
+    title: State Representative
+    category: legislature
+    seats: 1
+    districts: lower
+    partisan: true
+    selection: contested
+    term_years: 2
+    holders_from: openstates
+    sources: [https://example.gov/house]
+  - slug: comptroller
+    title: Comptroller
+    category: statewide
+    seats: 1
+    partisan: true
+    selection: contested
+    term_years: 4
+    holders_from: curated
+    sources: [https://example.gov/comptroller]
+holders:
+  - id: 1b4e28ba-2fa1-11d2-883f-0016d3cca427
+    office: comptroller
+    name: Alex Comptroller
+    started_on: 2023-01-09
+    sources: [https://example.gov/comptroller]
+district_names:
+  lower:
+    - name: Two Districts
+      codes: ["001", "002"]
+      seat: Seat A
+    - name: Tribal seat
+      codes: []
+      note: A nonvoting seat with no district on the map.
+"""
+
+
+def person(
+    person_id: str,
+    name: str,
+    role_type: str,
+    district: str | None = None,
+    start: str | None = "2023-01-11",
+    end: str | None = None,
+    more: str = "",
+) -> bytes:
+    """Return a made-up Open States person file with one role."""
+    role = f"  - type: {role_type}\n    jurisdiction: ocd-jurisdiction/x\n"
+    if district is not None:
+        role += f"    district: '{district}'\n"
+    if start is not None:
+        role += f"    start_date: {start}\n"
+    if end is not None:
+        role += f"    end_date: {end}\n"
+    text = (
+        f"id: ocd-person/{person_id}\nname: {name}\n"
+        "party:\n  - name: Democratic\n"
+        f"roles:\n{role}"
+        "sources:\n  - url: https://example.gov/source\n"
+    )
+    return (text + more).encode()
+
+
+GOVERNOR = person(GOVERNOR_ID, "Gale Governor", "governor", start="2019-01-14")
+SENATOR = person(
+    SENATOR_ID,
+    "Sam Senator",
+    "upper",
+    "13",
+    more=(
+        "email: sam@example.gov\n"
+        "offices:\n"
+        "  - classification: district\n    voice: 555-0101\n    address: 1 Main St\n"
+        "  - classification: capitol\n    voice: 555-0100\n"
+        "    address: Capitol, Springfield\n"
+        "links:\n"
+        "  - url: https://sam.example.gov\n    note: homepage\n"
+        "  - url: javascript:alert(1)\n    note: webform\n"
+    ),
+)
+REP = person(REP_ID, "Riley Rep", "lower", "7")
+
+
+def people(**files: bytes) -> dict[str, bytes]:
+    """Person files by their path below data/; keyword names become file names."""
+    paths = {
+        "governor": "il/executive/governor.yml",
+        "senator": "il/legislature/senator.yml",
+        "rep": "il/legislature/rep.yml",
+    }
+    return {
+        paths.get(key, f"il/legislature/{key}.yml"): body for key, body in files.items()
+    }
+
+
+ALL = people(governor=GOVERNOR, senator=SENATOR, rep=REP)
+
+
+@pytest.fixture
+def illinois_offices(committing_conn):
+    """Illinois's offices and district names, loaded by the curated loader."""
+    failed = curated_offices.load(
+        committing_conn, {"il.yaml": ILLINOIS.encode()}, CURATED_SHA
+    )
+    assert failed == []
+    return committing_conn
+
+
+def holders(conn):
+    return conn.execute(
+        """
+        SELECT o.slug, s.person_id::text, s.name, s.district_codes, s.seat_label,
+               s.party, s.started_on, s.source
+        FROM state_officials AS s JOIN state_offices AS o ON o.id = s.office_id
+        ORDER BY o.slug, s.name
+        """
+    ).fetchall()
+
+
+def archive(files: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for name, text in files.items():
+            data = text.encode()
+            member = tarfile.TarInfo(f"openstates-people-aaaaaaa/{name}")
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+# Reading the archive
+
+
+def test_only_people_in_office_are_read_and_kept_by_their_path():
+    files = openstates_people.person_files(
+        archive(
+            {
+                "data/il/legislature/a.yml": "a",
+                "data/il/executive/b.yml": "b",
+                "data/il/retired/c.yml": "c",
+                "data/il/committees/d.yml": "d",
+                "data/il/municipalities.yml": "e",
+                "data/zz/legislature/f.yml": "f",
+                "data/il/legislature/a.txt": "g",
+                "scripts/x.yml": "h",
+            }
+        )
+    )
+
+    assert sorted(files) == ["il/executive/b.yml", "il/legislature/a.yml"]
+
+
+def test_people_are_grouped_by_state():
+    grouped = openstates_people.people_by_state(
+        {"il/legislature/a.yml": b"a", "tx/executive/b.yml": b"b"}
+    )
+
+    assert grouped == {
+        "IL": {"il/legislature/a.yml": b"a"},
+        "TX": {"tx/executive/b.yml": b"b"},
+    }
+
+
+def test_fields_open_states_adds_later_are_ignored():
+    parsed = openstates_people.parse_person(GOVERNOR + b"new_field: anything\n")
+
+    assert parsed.name == "Gale Governor"
+
+
+def test_a_broken_person_file_names_the_field():
+    with pytest.raises(ValueError, match=r"^id: "):
+        openstates_people.parse_person(b"id: not-an-id\nname: X\n")
+
+
+# Rules for one person
+
+
+def test_a_role_is_held_from_its_start_until_its_end():
+    role = Role(type="upper", start_date=date(2023, 1, 11), end_date=date(2027, 1, 13))
+
+    assert not openstates_people.holds_on(role, date(2023, 1, 10))
+    assert openstates_people.holds_on(role, date(2023, 1, 11))
+    assert openstates_people.holds_on(role, date(2027, 1, 12))
+    assert not openstates_people.holds_on(role, date(2027, 1, 13))
+    assert openstates_people.holds_on(Role(type="upper"), TODAY)
+
+
+def test_a_district_number_is_padded_to_match_the_map():
+    codes = openstates_people.place("7", "lower", {}, {"lower": {"007"}})
+
+    assert codes == (["007"], None)
+
+
+def test_a_listed_district_name_gives_its_codes_and_seat():
+    names = {("lower", "Two Districts"): (["001", "002"], "Seat A")}
+
+    codes = openstates_people.place(
+        "Two Districts", "lower", names, {"lower": {"001", "002"}}
+    )
+
+    assert codes == (["001", "002"], "Seat A")
+
+
+def test_a_district_not_on_todays_map_is_refused():
+    with pytest.raises(ValueError, match=r"lower district '200' is not on the map"):
+        openstates_people.place("200", "lower", {}, {"lower": {"001"}})
+
+
+def test_the_party_is_the_current_one_in_the_sites_words():
+    parties = [
+        Party(name="Republican", end_date=date(2020, 1, 1)),
+        Party(name="Democratic"),
+    ]
+    sam = Person(id=f"ocd-person/{SENATOR_ID}", name="Sam", party=parties)
+
+    assert openstates_people.party_on(sam, TODAY) == "Democrat"
+
+
+def test_contacts_prefer_the_capitol_office_and_keep_only_web_links():
+    sam = Person(
+        id=f"ocd-person/{SENATOR_ID}",
+        name="Sam",
+        email="sam@example.gov",
+        offices=[
+            ContactOffice(classification="district", voice="555-0101"),
+            ContactOffice(classification="capitol", voice="555-0100"),
+        ],
+        links=[
+            Link(url="https://sam.example.gov", note="homepage"),
+            Link(url="javascript:alert(1)", note="webform"),
+        ],
+    )
+
+    assert openstates_people.contacts(sam) == {
+        "phone": "555-0100",
+        "office_address": None,
+        "email": "sam@example.gov",
+        "website": "https://sam.example.gov",
+        "contact_form": None,
+    }
+
+
+# Loading
+
+
+def test_legislators_and_statewide_officials_load(illinois_offices):
+    failed = openstates_people.load(illinois_offices, ALL, SHA, TODAY)
+
+    assert failed == []
+    assert holders(illinois_offices) == [
+        ("comptroller", "1b4e28ba-2fa1-11d2-883f-0016d3cca427", "Alex Comptroller",
+         None, None, None, date(2023, 1, 9), "curated"),
+        ("governor", GOVERNOR_ID, "Gale Governor", None, None, "Democrat",
+         date(2019, 1, 14), "openstates"),
+        ("state-house", REP_ID, "Riley Rep", ["007"], None, "Democrat",
+         date(2023, 1, 11), "openstates"),
+        ("state-senate", SENATOR_ID, "Sam Senator", ["013"], None, "Democrat",
+         date(2023, 1, 11), "openstates"),
+    ]  # fmt: skip
+    sam = illinois_offices.execute(
+        """
+        SELECT phone, office_address, email, website, contact_form, source_urls
+        FROM state_officials WHERE name = 'Sam Senator'
+        """
+    ).fetchone()
+    assert sam == (
+        "555-0100",
+        "Capitol, Springfield",
+        "sam@example.gov",
+        "https://sam.example.gov",
+        None,
+        [
+            f"https://github.com/openstates/people/blob/{SHA}/data/il/legislature/senator.yml",
+            "https://example.gov/source",
+        ],
+    )
+    run = last_run(illinois_offices)
+    assert run["status"] == "succeeded"
+    assert run["source"] == f"{SHA[:12]}/il"
+    assert run["rows_loaded"] == 3
+
+
+def test_a_listed_name_places_a_seat_over_several_districts(illinois_offices):
+    files = ALL | people(two=person(REP_ID, "Riley Rep", "lower", "Two Districts"))
+    del files["il/legislature/rep.yml"]
+
+    openstates_people.load(illinois_offices, files, SHA, TODAY)
+
+    house = [row for row in holders(illinois_offices) if row[0] == "state-house"]
+    assert [(row[3], row[4]) for row in house] == [(["001", "002"], "Seat A")]
+
+
+def test_a_seat_with_no_district_on_the_map_is_left_out(illinois_offices):
+    tribal = person("6fa459ea-ee8a-3ca4-894e-db77e160355e", "Tay Tribal", "lower",
+                    "Tribal seat")  # fmt: skip
+
+    failed = openstates_people.load(
+        illinois_offices, ALL | people(tribal=tribal), SHA, TODAY
+    )
+
+    assert failed == []
+    assert "Tay Tribal" not in [row[2] for row in holders(illinois_offices)]
+
+
+def test_a_role_with_no_office_here_is_skipped(illinois_offices, capsys):
+    appointed = person(
+        "6fa459ea-ee8a-3ca4-894e-db77e160355e", "Pat Appointed", "secretary of state"
+    )
+    files = ALL | {"il/executive/sos.yml": appointed}
+
+    failed = openstates_people.load(illinois_offices, files, SHA, TODAY)
+
+    assert failed == []
+    assert "Pat Appointed" not in [row[2] for row in holders(illinois_offices)]
+    assert "IL: skipped roles with no office here: 1" in capsys.readouterr().out
+
+
+def test_roles_that_ended_or_have_not_started_are_not_loaded(illinois_offices):
+    former = person(
+        "6fa459ea-ee8a-3ca4-894e-db77e160355e", "Fran Former", "upper", "12",
+        start="2019-01-09", end="2023-01-11",
+    )  # fmt: skip
+    elect = person(
+        "1b4e28ba-2fa1-11d2-883f-0016d3cca428", "Eli Elect", "upper", "14",
+        start="2027-01-13",
+    )  # fmt: skip
+
+    openstates_people.load(
+        illinois_offices, ALL | people(former=former, elect=elect), SHA, TODAY
+    )
+
+    names = [row[2] for row in holders(illinois_offices)]
+    assert "Fran Former" not in names
+    assert "Eli Elect" not in names
+
+
+def test_a_role_with_no_start_date_loads_without_one(illinois_offices):
+    undated = person(REP_ID, "Riley Rep", "lower", "7", start=None)
+
+    openstates_people.load(illinois_offices, ALL | people(rep=undated), SHA, TODAY)
+
+    house = [row for row in holders(illinois_offices) if row[0] == "state-house"]
+    assert house[0][6] is None
+
+
+def test_an_office_with_nobody_fails_the_state_and_keeps_its_rows(
+    illinois_offices, capsys
+):
+    openstates_people.load(illinois_offices, ALL, SHA, TODAY)
+    before = holders(illinois_offices)
+    no_governor = people(senator=SENATOR, rep=REP)
+
+    failed = openstates_people.load(illinois_offices, no_governor, "c" * 40, TODAY)
+
+    assert failed == ["IL"]
+    assert holders(illinois_offices) == before
+    run = last_run(illinois_offices)
+    assert run["status"] == "failed"
+    assert "governor: Open States lists nobody in this office" in run["error"]
+    assert "FAILED IL: " in capsys.readouterr().out
+
+
+def test_a_district_off_the_map_fails_the_state_naming_the_person(illinois_offices):
+    lost = person(SENATOR_ID, "Sam Senator", "upper", "60")
+
+    failed = openstates_people.load(
+        illinois_offices, ALL | people(senator=lost), SHA, TODAY
+    )
+
+    assert failed == ["IL"]
+    error = last_run(illinois_offices)["error"]
+    assert "Sam Senator: upper district '60' is not on the map" in error
+
+
+def test_a_broken_person_file_fails_the_state_naming_the_file(illinois_offices):
+    files = ALL | {"il/legislature/broken.yml": b"name: No Id\n"}
+
+    failed = openstates_people.load(illinois_offices, files, SHA, TODAY)
+
+    assert failed == ["IL"]
+    assert "il/legislature/broken.yml: id: " in last_run(illinois_offices)["error"]
+
+
+def test_a_person_who_left_is_removed_on_the_next_load(illinois_offices):
+    second = person("6fa459ea-ee8a-3ca4-894e-db77e160355e", "Quinn Rep", "lower", "8")
+    openstates_people.load(illinois_offices, ALL | people(second=second), SHA, TODAY)
+
+    openstates_people.load(illinois_offices, ALL, SHA, TODAY)
+
+    assert "Quinn Rep" not in [row[2] for row in holders(illinois_offices)]
+
+
+def test_loading_twice_changes_nothing(illinois_offices):
+    openstates_people.load(illinois_offices, ALL, SHA, TODAY)
+    first = illinois_offices.execute(
+        "SELECT id, name FROM state_officials ORDER BY id"
+    ).fetchall()
+
+    openstates_people.load(illinois_offices, ALL, SHA, TODAY)
+
+    assert (
+        illinois_offices.execute(
+            "SELECT id, name FROM state_officials ORDER BY id"
+        ).fetchall()
+        == first
+    )
+
+
+def test_curated_holders_are_left_alone(illinois_offices):
+    openstates_people.load(illinois_offices, ALL, SHA, TODAY)
+
+    curated = [row for row in holders(illinois_offices) if row[7] == "curated"]
+    assert [row[2] for row in curated] == ["Alex Comptroller"]
+
+
+def test_a_state_with_no_open_states_offices_is_not_run(committing_conn):
+    curated_only = """\
+state: TX
+offices:
+  - slug: railroad-commission
+    title: Railroad Commissioner
+    category: commission
+    seats: 3
+    partisan: true
+    selection: contested
+    term_years: 6
+    holders_from: curated
+    sources: [https://example.gov/rrc]
+"""
+    curated_offices.load(committing_conn, {"tx.yaml": curated_only.encode()}, SHA)
+
+    failed = openstates_people.load(committing_conn, {}, SHA, TODAY)
+
+    assert failed == []
+    # No Open States run was recorded after the curated one.
+    assert last_run(committing_conn)["job"] == "curated_offices"

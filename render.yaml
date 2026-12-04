@@ -198,7 +198,9 @@ projects:
               - fromGroup: congress-api
 
           # Each state's elected offices from the state-officeholders
-          # repository; the Open States loader joins this job in DP-6.
+          # repository, then the legislators and statewide officials Open
+          # States lists for them. Open States runs even if a state failed
+          # in the first step, and the job fails if either step did.
           - type: cron
             name: load-state-officials
             runtime: python
@@ -207,7 +209,7 @@ projects:
             autoDeployTrigger: checksPass
             schedule: "30 7 * * *"
             buildCommand: uv sync --frozen --no-dev
-            startCommand: uv run --no-sync python -m ingest.curated_offices
+            startCommand: uv run --no-sync python -m ingest.curated_offices; curated=$?; uv run --no-sync python -m ingest.openstates_people && exit $curated
             envVars:
               - key: DATABASE_URL
                 fromDatabase:
