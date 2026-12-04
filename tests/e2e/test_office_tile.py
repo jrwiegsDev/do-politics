@@ -37,7 +37,9 @@ def look_up_the_capitol(page: Page, size: ViewportSize) -> None:
 
 
 @pytest.mark.usefixtures("treasurer")
-def test_choosing_a_state_official_opens_their_tile_and_what_you_can_do(page: Page):
+def test_choosing_a_state_official_opens_their_tile_with_the_offices_links(
+    page: Page,
+):
     look_up_the_capitol(page, WIDE)
 
     page.get_by_role("button", name="Quinn Treasurer").click()
@@ -45,11 +47,13 @@ def test_choosing_a_state_official_opens_their_tile_and_what_you_can_do(page: Pa
     office = page.locator("#member-tile")
     expect(office.get_by_role("heading", name="Quinn Treasurer")).to_be_visible()
     expect(office).to_contain_text("A 4-year term, filled in a partisan election.")
-    actions = page.locator("#bill-tile")
-    expect(actions.get_by_role("heading", name="What you can do")).to_be_visible()
     expect(
-        actions.get_by_role("link", name="Search for unclaimed money")
+        office.get_by_role("heading", name="How you can Do Politics")
+    ).to_be_visible()
+    expect(
+        office.get_by_role("link", name="Search for unclaimed money")
     ).to_have_attribute("target", "_blank")
+    expect(page.locator("#bill-tile")).to_be_empty()
     # The office and the officials share a row, as a member of Congress does.
     officials_box = page.locator("#officials-tile").bounding_box()
     office_box = office.bounding_box()
@@ -58,14 +62,15 @@ def test_choosing_a_state_official_opens_their_tile_and_what_you_can_do(page: Pa
 
 
 @pytest.mark.usefixtures("treasurer")
-def test_choosing_a_member_of_congress_next_takes_the_offices_links_away(page: Page):
+def test_choosing_a_state_official_closes_a_bill_left_open(page: Page):
     look_up_the_capitol(page, WIDE)
-    page.get_by_role("button", name="Quinn Treasurer").click()
-    expect(page.locator("#bill-tile")).to_contain_text("What you can do")
-
     page.get_by_role("button", name="Casey Rep").click()
+    page.locator("#member-tile").get_by_role("button", name="Example Act").click()
+    expect(page.locator("#bill-tile")).to_contain_text("Example Act")
 
-    expect(page.locator("#member-tile")).to_contain_text("Votes")
+    page.get_by_role("button", name="Quinn Treasurer").click()
+
+    expect(page.locator("#member-tile")).to_contain_text("Quinn Treasurer")
     expect(page.locator("#bill-tile")).to_be_empty()
 
 

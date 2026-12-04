@@ -1960,7 +1960,8 @@ def test_office_tile_shows_who_they_are_and_how_to_reach_them(client, conn):
     assert "State Senate District 48" in tile
     assert "In office since Feb 6, 2021" in tile
     assert '<a href="tel:217-555-0100">217-555-0100</a>' in tile
-    assert '<a href="mailto:frankie@example.gov">frankie@example.gov</a>' in tile
+    assert '<a href="mailto:frankie@example.gov">Email Frankie Senator</a>' in tile
+    assert ">frankie@example.gov<" not in tile
     assert (
         f'href="https://example.gov/frankie" rel="noopener" target="_blank">Official website{NEW_TAB}'
         in tile
@@ -2113,7 +2114,37 @@ def test_office_tile_lists_its_sources_once_each_in_new_tabs(client, conn):
     ) in tile
 
 
-def test_office_tile_puts_the_offices_action_links_in_the_bill_slot(client, conn):
+def test_office_tile_lists_the_offices_actions_under_how_you_can_do_politics(
+    client, conn
+):
+    secretary = add_state_office(conn, "secretary-of-state", "Secretary of State")
+    person_id = add_state_official(conn, secretary, "Pat Secretary")
+    add_action_link(conn, secretary, "Renew a license", "https://example.gov/2", 1)
+    add_action_link(conn, secretary, "Register to vote", "https://example.gov/1", 0)
+
+    tile = office_tile(client, person_id)
+
+    say = tile.index("<h3>When you get a say</h3>")
+    actions = tile.index("<h3>How you can Do Politics</h3>")
+    first = tile.index(
+        '<a href="https://example.gov/1" rel="noopener" target="_blank">'
+        f"Register to vote{NEW_TAB}</a>"
+    )
+    second = tile.index(f"Renew a license{NEW_TAB}</a>")
+    sources = tile.index("Sources:")
+    assert say < actions < first < second < sources
+
+
+def test_office_tile_leaves_out_how_you_can_do_politics_without_actions(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+
+    tile = office_tile(client, person_id)
+
+    assert "How you can Do Politics" not in tile
+
+
+def test_office_tile_empties_the_bill_slot(client, conn):
     treasurer = add_state_office(conn, "treasurer", "Treasurer")
     person_id = add_state_official(conn, treasurer, "Quinn Treasurer")
     add_action_link(
@@ -2122,22 +2153,7 @@ def test_office_tile_puts_the_offices_action_links_in_the_bill_slot(client, conn
 
     tile = office_tile(client, person_id)
 
-    assert '<section id="bill-tile" hx-swap-oob="innerHTML">' in tile
-    assert "<h2>What you can do</h2>" in tile
-    assert (
-        '<a href="https://example.gov/cash" rel="noopener" target="_blank">'
-        f"Search for unclaimed money{NEW_TAB}</a>"
-    ) in tile
-
-
-def test_office_tile_empties_the_bill_slot_when_the_office_has_no_links(client, conn):
-    governor = add_state_office(conn, "governor", "Governor")
-    person_id = add_state_official(conn, governor, "Harper Governor")
-
-    tile = office_tile(client, person_id)
-
     assert CLEARS_BILL in tile
-    assert "What you can do" not in tile
 
 
 def test_office_tile_shows_a_name_as_text_and_never_as_html(client, conn):

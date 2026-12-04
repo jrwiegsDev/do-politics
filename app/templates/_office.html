@@ -19,8 +19,10 @@
       {% if official.phone %}
       <li>Phone: <a href="tel:{{ official.phone }}">{{ official.phone }}</a></li>
       {% endif %}
+      {# A mailto link opens the visitor's own email app with the address
+         filled in, so the address itself need not be shown. #}
       {% if official.email %}
-      <li>Email: <a href="mailto:{{ official.email }}">{{ official.email }}</a></li>
+      <li><a href="mailto:{{ official.email }}">Email {{ official.name }}</a></li>
       {% endif %}
       {% if official.website and official.website.startswith("https://") %}
       <li><a href="{{ official.website }}" rel="noopener" target="_blank">Official website<span class="visually-hidden"> (opens in a new tab)</span></a></li>
@@ -54,10 +56,26 @@
   {% endif %}
 </ul>
 
+{# The office's own pages where a resident can act, such as "File a
+   complaint with the Attorney General"; a Secretary of State's office can
+   have several. Left out when the office has none. The database only
+   stores https links. #}
+{% if official.actions %}
+<h3>How you can Do Politics</h3>
+<ul class="say">
+  {% for action in official.actions %}
+  <li><a href="{{ action.url }}" rel="noopener" target="_blank">{{ action.label }}<span class="visually-hidden"> (opens in a new tab)</span></a></li>
+  {% endfor %}
+</ul>
+{% endif %}
+
 {% if sources %}
 <p class="sources">Sources:
   {% for source in sources %}<a href="{{ source.url }}" rel="noopener" target="_blank">{{ source.label }}<span class="visually-hidden"> (opens in a new tab)</span></a>{% if not loop.last %} · {% endif %}{% endfor %}
 </p>
 {% endif %}
 
-{% include "_actions.html" %}
+{# Out of band: HTMX also empties the bill tile, so a bill chosen from a
+   member of Congress's votes does not stay open beside a state office. It
+   must hold nothing, for the stylesheet's :empty rule. #}
+<section id="bill-tile" hx-swap-oob="innerHTML"></section>

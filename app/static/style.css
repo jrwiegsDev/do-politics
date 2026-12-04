@@ -204,12 +204,6 @@ body {
   #bill-tile {
     height: clamp(20rem, 70vh, 52rem);
   }
-
-  /* An office's few action links need no screen of their own. */
-  #bill-tile:has(.actions) {
-    height: auto;
-  }
-
   #officials-tile,
   #member-tile,
   #bill-tile {
@@ -383,16 +377,6 @@ a:focus-visible {
 
 .sources a {
   color: inherit;
-}
-
-/* "What you can do": an office's action links, in the bill slot. */
-.actions ul {
-  margin: 0;
-  padding-left: 1.25rem;
-}
-
-.actions li + li {
-  margin-top: 0.375rem;
 }
 
 .officials li {
