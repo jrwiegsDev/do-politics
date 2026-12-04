@@ -1,4 +1,4 @@
-"""Find the districts and the members of Congress for a point."""
+"""Find the districts and the officials for a point."""
 
 from datetime import date
 
@@ -6,6 +6,7 @@ import psycopg
 
 from app.districts import find_district, find_state_districts
 from app.officials import find_officials
+from app.state_officials import find_state_officials
 
 
 def lookup(
@@ -14,10 +15,11 @@ def lookup(
     latitude: float,
     on_date: date | None = None,
 ) -> dict | None:
-    """Return the district, senators, representative and state districts for a point.
+    """Return the district, members of Congress, state districts and state officials.
 
     None means the point is in no congressional district. A vacant House
-    seat gives a result whose "representative" is None.
+    seat gives a result whose "representative" is None. "state_officials"
+    is None while the point's state has no offices loaded.
     """
     district = find_district(conn, longitude, latitude, on_date)
     if district is None:
@@ -27,10 +29,12 @@ def lookup(
     officials = find_officials(conn, state_fips, code, on_date)
     senators = [o for o in officials if o["chamber"] == "senate"]
     representatives = [o for o in officials if o["chamber"] == "house"]
+    state_districts = find_state_districts(conn, longitude, latitude, on_date)
 
     return {
         "district": {"state_fips": state_fips, "code": code, "name": name},
         "senators": senators,
         "representative": representatives[0] if representatives else None,
-        "state_districts": find_state_districts(conn, longitude, latitude, on_date),
+        "state_districts": state_districts,
+        "state_officials": find_state_officials(conn, state_fips, state_districts),
     }

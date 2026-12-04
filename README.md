@@ -31,7 +31,7 @@ DoPolitics takes a street address and returns every federal official who represe
 - Attendance and pay for the current and previous year
 - Recent roll call votes, each with the bill it concerns, how the parties voted, how the bill moved (including passage by voice vote), the official summary, and a plain-language summary once one has been reviewed
 - Bill Search: any bill of the 119th Congress onward, by its number, words in its titles or official summary (or the start of a word) and its topic, with no address needed; laws come first, then bills that got a roll call
-- State legislators and governors come after v1
+- State officials (v1.5, in progress): the officials tile also lists the address's state senator and representative and the officials elected statewide, for each state whose offices are loaded (Illinois and Texas so far); other states say their officials are being added
 
 ## Privacy
 
@@ -482,19 +482,29 @@ The address is four fields, not one line, so nobody has to guess where the comma
   "state_districts": [
     {"chamber": "upper", "code": "048", "name": "State Senate District 48", "geoid": "17048"},
     {"chamber": "lower", "code": "096", "name": "State House District 96", "geoid": "17096"}
-  ]
+  ],
+  "state_officials": {
+    "legislature": [
+      {"category": "legislature", "title": "State Senator", "name": "...", "party": "...", "seat_label": null}
+    ],
+    "statewide": [
+      {"category": "statewide", "title": "Governor", "name": "...", "party": "...", "seat_label": null}
+    ]
+  }
 }
 ```
 
 Each senator and the representative also carry `has_photo` and `photo_credit`. When `has_photo` is true, the photo is at `/photos/{bioguide_id}.jpg`.
 
-`state_districts` lists the state legislative districts that contain the address, state senate (`upper`) first, then state house (`lower`). It is a list rather than one entry per chamber because a state house can place one address in two districts (New Hampshire's floterial districts overlap its other districts), and Nebraska's single chamber gives only an `upper` entry. The state officials who hold these seats come later.
+`state_districts` lists the state legislative districts that contain the address, state senate (`upper`) first, then state house (`lower`). It is a list rather than one entry per chamber because a state house can place one address in two districts (New Hampshire's floterial districts overlap its other districts), and Nebraska's single chamber gives only an `upper` entry.
 
-A request runs four steps: `geocode` in `app/geocoder.py` asks the Census Geocoder for the address's coordinates, `find_district` finds the congressional district containing that point, `find_officials` returns who holds its seats, and `find_state_districts` (also in `app/districts.py`) finds the state districts. `lookup` in `app/lookup.py` joins the last three.
+`state_officials` holds who sits in those districts (`legislature`, state senate first) and who holds the offices elected statewide (`statewide`: governor, lieutenant governor, attorney general and secretary of state first, then the rest by title). It is `null` while the address's state has no offices loaded yet. An office whose holder hasn't been loaded yet is left out rather than shown as vacant. `party` is `null` on a nonpartisan office, and `seat_label` names the seat when a district has more than one, as in North Dakota's subdistricts.
+
+A request runs five steps: `geocode` in `app/geocoder.py` asks the Census Geocoder for the address's coordinates, `find_district` finds the congressional district containing that point, `find_officials` returns who holds its seats, `find_state_districts` (also in `app/districts.py`) finds the state districts, and `find_state_officials` in `app/state_officials.py` returns who holds those seats and the statewide offices. `lookup` in `app/lookup.py` joins the last four.
 
 | Outcome | Response |
 |---|---|
-| Address resolved | `200` with the district, senators and representative |
+| Address resolved | `200` with the district, senators, representative, state districts and state officials |
 | House seat is vacant | `200` with `"representative": null` |
 | DC or a territory | `200` with an empty `senators` list |
 | Address not found, or outside every district | `404` |
@@ -604,7 +614,7 @@ The pages are built on the server by the same FastAPI app that serves the API, s
 | `GET` | `/` | The whole page: a greeting and the address form |
 | `GET` | `/privacy` | The privacy policy |
 | `GET` | `/terms` | The terms of use |
-| `POST` | `/tiles/officials` | The officials tile for an address, as a piece of HTML |
+| `POST` | `/tiles/officials` | The officials tile for an address, as a piece of HTML: In Congress, then Your state legislature (with the state district names) and Statewide, each section left out when nobody is in it |
 | `GET` | `/tiles/clear` | Empty officials, member and bill tiles, for the address form's Clear button |
 | `GET` | `/tiles/bills/clear` | An empty Bill Search results list and bill tile, for Bill Search's Clear button |
 | `GET` | `/tiles/members/{bioguide_id}` | The member tile: contact details, attendance, a search box, a topic filter and the member's recent votes |
@@ -616,7 +626,7 @@ The page is made of tiles. Submitting the address does not load a new page: HTMX
 
 The form has separate fields for street, city, state and ZIP code. Each one names what it holds with a standard `autocomplete` value, so a browser can fill all four from an address it has saved, with no outside suggestion service involved. A service that suggests addresses as you type would have to be sent each keystroke, which is why v1 does not use one.
 
-The privacy rules hold here too. The address travels in the body of a `POST` and is never sent back in the HTML or written to a log. The form also declares `method="post"`, because a form sends with `GET` by default and that would put the address in the URL if the script ever failed to load. The stylesheet and the script are served from this app, so opening the page asks no other site for anything.
+The privacy rules hold here too. The address travels in the body of a `POST` and is never sent back in the HTML or written to a log. The form also declares `method="post"`, because a form sends with `GET` by default and that would put the address in the URL if the script ever failed to load. The stylesheet and the script are served from this app, so opening the page asks no other site for anything. Every link to another site (an official's website or contact form, Congress.gov, a source, GitHub) opens in a new tab (`target="_blank"`), so DoPolitics stays open in its own; each carries `rel="noopener"`, so the opened page can't reach back into this one, and hidden text "(opens in a new tab)" for screen readers. A test checks every outside link on the pages and tiles.
 
 Each official is shown with a photo, which the app serves from its own database (see [Photos](#photos)), so the page still asks no other site for anything.
 
@@ -628,7 +638,7 @@ Bill Search needs no address. It comes after the tiles an address opens, so a lo
 
 A tile never outlives what it was opened for. A new member tile empties the bill tile, and every answer for the officials tile, including an error message, empties the member and bill tiles. The server does this by adding empty copies of those tiles to its answer, marked `hx-swap-oob`, which HTMX swaps into the page alongside the tile it asked for. The Clear button starts over. It is an HTML `type="reset"` button, so the browser itself empties the four address fields, and HTMX also asks `GET /tiles/clear` for empty tiles, so the page returns to how it first loaded. That request carries no address. It leaves Bill Search alone, since someone starting over with an address may still want their search. Bill Search has a Clear button of its own, built the same way: its reset empties the search box and sets the topic back to "All topics", and `GET /tiles/bills/clear` empties the results list and the bill tile, leaving the officials and member tiles open. With two buttons showing "Clear", the search one is named "Clear bill search" for screen readers (`aria-label`), which also lets the browser tests tell them apart.
 
-The stylesheet is written mobile first: its plain rules are for a phone, and `@media (min-width: 50rem)` blocks add the wide layout on top, with 50rem (800px) as the one breakpoint. On a wide screen, after a lookup the page fits one screen: the tiles have fixed heights and scroll inside themselves, and the member's details stay pinned while the votes scroll under them. When a bill opens, the page scrolls to it and the bill tile gets most of a screen of its own. On a phone the tiles stack, each as tall as what it holds, and the page itself scrolls; fixed heights there had left empty space under the officials and let the pinned details, taller than the tile on a narrow screen, cover the votes. `tests/e2e/test_phone_layout.py` checks both sides of the breakpoint at the iPhone SE's size and at 1280 pixels: no sideways scrolling even with the longest topic in the dropdown, no empty space in a tile, and the votes never covered.
+The stylesheet is written mobile first: its plain rules are for a phone, and `@media (min-width: 50rem)` blocks add the wide layout on top, with 50rem (800px) as the one breakpoint. On a wide screen, after a lookup the page fits one screen: the officials tile is as tall as what it holds up to about two thirds of the screen, then scrolls inside itself, so Congress plus a state's officials never run the page long; once a member is chosen the tiles have fixed heights and scroll inside themselves, and the member's details stay pinned while the votes scroll under them. When a member or a bill opens, the page scrolls to its tile (`show:top` in the button's `hx-swap`), and the bill tile gets most of a screen of its own. On a phone the member tile starts with a "Back to elected officials" link, a plain link to `#officials-tile`, so a reader who has scrolled down to one member can go back up and choose another without reaching for the browser's back button; on a wide screen the officials sit beside the member, so the link is hidden. On a phone the tiles stack, each as tall as what it holds, and the page itself scrolls, with the officials list in a box at most 70% of the screen tall; fixed heights there had left empty space under the officials and let the pinned details, taller than the tile on a narrow screen, cover the votes. `tests/e2e/test_phone_layout.py` checks both sides of the breakpoint at the iPhone SE's size and at 1280 pixels: no sideways scrolling even with the longest topic in the dropdown, no empty space in a tile, the votes never covered, opening a member scrolls to their tile on a phone, and a long officials tile scrolls while a short one keeps its own height.
 
 The site's icon is a capitol drawn as an SVG (`app/static/favicon.svg`). Safari does not reliably use SVG favicons and iPhones use a separate Home Screen icon, so `scripts/favicon_pngs.py` renders the SVG to a 32-pixel PNG and a solid 180-pixel Apple touch icon (`uv run python scripts/favicon_pngs.py` after changing the drawing). `/favicon.ico`, `/apple-touch-icon.png` and `/apple-touch-icon-precomposed.png` answer too, since browsers ask for those paths without reading the page.
 

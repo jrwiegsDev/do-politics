@@ -69,6 +69,53 @@ def names(officials):
     return [o["name"] for o in officials]
 
 
+def add_state_office(
+    conn, slug, title, category="statewide", district_chamber=None, state_fips="17"
+) -> int:
+    """Store a made-up state office and return its id."""
+    return conn.execute(
+        """
+        INSERT INTO state_offices
+            (state_fips, slug, title, category, seats, district_chamber,
+             partisan, selection, term_years, holders_from, source_urls, source)
+        VALUES (%s, %s, %s, %s, 1, %s, true, 'contested', 4, 'curated',
+                ARRAY['https://example.gov'], 'test')
+        RETURNING id
+        """,
+        [state_fips, slug, title, category, district_chamber],
+    ).fetchone()[0]
+
+
+def add_state_official(
+    conn, office_id, name, party="Democrat", district_codes=None, seat_label=None
+) -> None:
+    """Store a made-up holder of a state office."""
+    conn.execute(
+        """
+        INSERT INTO state_officials
+            (person_id, office_id, district_codes, seat_label, name, party,
+             source, source_urls)
+        VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, 'curated',
+                ARRAY['https://example.gov'])
+        """,
+        [office_id, district_codes, seat_label, name, party],
+    )
+
+
+def add_illinois_state_officials(conn) -> None:
+    """Store a made-up senator and representative for the Capitol, and a governor."""
+    senate = add_state_office(
+        conn, "state-senate", "State Senator", "legislature", "upper"
+    )
+    house = add_state_office(
+        conn, "state-house", "State Representative", "legislature", "lower"
+    )
+    governor = add_state_office(conn, "governor", "Governor")
+    add_state_official(conn, senate, "Frankie Senator", district_codes=["048"])
+    add_state_official(conn, house, "Gale Rep", "Republican", district_codes=["096"])
+    add_state_official(conn, governor, "Harper Governor")
+
+
 MEMBERS = [
     {
         "bioguide_id": "T000001",
