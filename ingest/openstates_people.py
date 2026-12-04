@@ -65,6 +65,11 @@ LEGISLATIVE_MAPS = {"upper": "upper", "lower": "lower", "legislature": "upper"}
 
 # The site says "Democrat", as the federal data does.
 PARTY_NAMES = {"Democratic": "Democrat"}
+# A state's own name for a party, by state and the name Open States writes,
+# checked before PARTY_NAMES. Minnesota's Democratic party is the
+# Democratic-Farmer-Labor party: Open States writes its legislators that way
+# but some of its statewide officials as "Democratic".
+STATE_PARTY_NAMES = {(FIPS_BY_POSTAL["MN"], "Democratic"): "Democratic-Farmer-Labor"}
 # Only links a browser treats as web pages; anything else (javascript:) is
 # dropped, since these are shown as links on the site.
 WEB_LINK = re.compile(r"^https?://\S+$")
@@ -232,8 +237,8 @@ def holds_on(role: Role, day: date) -> bool:
     return started and not_ended
 
 
-def party_on(person: Person, day: date) -> str | None:
-    """The person's party on the day, in the site's words."""
+def party_on(person: Person, day: date, state_fips: str) -> str | None:
+    """The person's party on the day, in the site's words for that state."""
     current = [
         party
         for party in person.party
@@ -242,7 +247,7 @@ def party_on(person: Person, day: date) -> str | None:
     if not current:
         return None
     name = current[-1].name
-    return PARTY_NAMES.get(name, name)
+    return STATE_PARTY_NAMES.get((state_fips, name)) or PARTY_NAMES.get(name, name)
 
 
 def web_link(url: str | None) -> str | None:
@@ -292,6 +297,7 @@ def place(
 
 
 def holder_rows(
+    state_fips: str,
     people: dict[str, bytes],
     offices: list[Office],
     names: Mapping[tuple[str, str], tuple[list[str], str | None]],
@@ -356,7 +362,7 @@ def holder_rows(
                     "name": person.name,
                     # Top-two and top-four ballots print a party too.
                     "party": (
-                        party_on(person, today)
+                        party_on(person, today, state_fips)
                         if office.ballot != "nonpartisan"
                         else None
                     ),
@@ -402,7 +408,9 @@ def load_state(
         ):
             map_codes[chamber].add(code)
 
-        rows, skipped = holder_rows(people, offices, names, map_codes, sha, today)
+        rows, skipped = holder_rows(
+            state_fips, people, offices, names, map_codes, sha, today
+        )
         kept_ids = [cur.execute(UPSERT_HOLDER_SQL, row).fetchone()[0] for row in rows]
         cur.execute(
             DELETE_MISSING_HOLDERS_SQL, {"state_fips": state_fips, "kept_ids": kept_ids}

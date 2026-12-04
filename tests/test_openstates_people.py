@@ -260,7 +260,25 @@ def test_the_party_is_the_current_one_in_the_sites_words():
     ]
     sam = Person(id=f"ocd-person/{SENATOR_ID}", name="Sam", party=parties)
 
-    assert openstates_people.party_on(sam, TODAY) == "Democrat"
+    assert openstates_people.party_on(sam, TODAY, "17") == "Democrat"
+
+
+def test_minnesota_calls_its_democratic_party_democratic_farmer_labor():
+    # Open States writes some Minnesota executives as "Democratic" and its
+    # legislators as "Democratic-Farmer-Labor"; the site uses the state's name.
+    democratic = Person(
+        id=f"ocd-person/{SENATOR_ID}", name="Sam", party=[Party(name="Democratic")]
+    )
+    dfl = Person(
+        id=f"ocd-person/{REP_ID}",
+        name="Riley",
+        party=[Party(name="Democratic-Farmer-Labor")],
+    )
+
+    assert openstates_people.party_on(democratic, TODAY, "27") == (
+        "Democratic-Farmer-Labor"
+    )
+    assert openstates_people.party_on(dfl, TODAY, "27") == "Democratic-Farmer-Labor"
 
 
 def test_contacts_prefer_the_capitol_office_and_keep_only_web_links():
