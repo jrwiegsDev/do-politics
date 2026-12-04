@@ -1,15 +1,37 @@
 /* DoPolitics stylesheet. Hand-written, no framework and no build step. */
 
+/* Light by default, dark for a visitor whose system asks for it. Every
+   pair of text and background colors meets WCAG AA (4.5:1) in both.
+   color-scheme lets the browser draw its own parts (scrollbars, form
+   controls) to match. */
 :root {
-  --ink: #1b1f24;
-  --muted: #5b6470;
-  --paper: #f6f4ef;
-  --tile: #ffffff;
-  --line: #d9d5cb;
-  --accent: #1d4ed8;
-  --caution: #b45309;
-  --caution-bg: #fff7e0;
+  color-scheme: light dark;
+  --ink: #27302e;
+  --muted: #56625f;
+  --paper: #e8ebe6;
+  --tile: #f5f7f3;
+  --line: #d2d8d0;
+  --accent: #2f6b66;
+  --on-accent: #ffffff;
+  --caution: #93591f;
+  --caution-bg: #f3ead7;
+  --shadow: rgb(0 0 0 / 12%);
   --radius: 10px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: #eceef1;
+    --muted: #bac1c9;
+    --paper: #2c3138;
+    --tile: #363c44;
+    --line: #4b525c;
+    --accent: #acc8f3;
+    --on-accent: #2c3138;
+    --caution: #eebf86;
+    --caution-bg: #483e2e;
+    --shadow: rgb(0 0 0 / 40%);
+  }
 }
 
 * {
@@ -304,6 +326,8 @@ input[type="text"] {
   padding: 0.625rem 0.75rem;
   border: 1px solid var(--line);
   border-radius: 6px;
+  background: var(--tile);
+  color: var(--ink);
   font: inherit;
 }
 
@@ -312,7 +336,7 @@ button {
   border: 0;
   border-radius: 6px;
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
@@ -602,7 +626,7 @@ button.vote-title {
 .year-choice:checked + .year-pill {
   border-color: var(--accent);
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .year-choice:focus-visible + .year-pill {
@@ -655,7 +679,7 @@ button.vote-title {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--tile);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+  box-shadow: 0 2px 8px var(--shadow);
   font-size: 0.875rem;
   display: none;
 }
@@ -753,6 +777,7 @@ input[type="search"] {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--tile);
+  color: var(--ink);
   font: inherit;
 }
 

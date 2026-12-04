@@ -23,13 +23,14 @@ from playwright.sync_api import sync_playwright
 STATIC = Path("app/static")
 SVG = STATIC / "favicon.svg"
 
-# The page's paper color, which is also the color of the icon's own tile.
-PAPER = "#f6f4ef"
+# The light icon's tile color. Chromium draws the SVG in light mode, so the
+# PNGs are the light icon: Safari and the Home Screen cannot switch.
+TILE = "#ffffff"
 
 # (file, canvas size in pixels, drawing size, background)
 ICONS = [
     ("favicon-32.png", 32, 32, "transparent"),
-    ("apple-touch-icon.png", 180, 150, PAPER),
+    ("apple-touch-icon.png", 180, 150, TILE),
 ]
 
 
