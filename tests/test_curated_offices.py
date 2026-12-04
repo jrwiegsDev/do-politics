@@ -6,7 +6,10 @@ test_github_archive.py.
 """
 
 import io
+import sys
 import tarfile
+from contextlib import nullcontext
+from pathlib import Path
 
 import pytest
 from helpers import last_run
@@ -24,7 +27,7 @@ COMPTROLLER = """\
     title: Comptroller
     category: statewide
     seats: 1
-    partisan: true
+    ballot: party-nominated
     selection: contested
     term_years: 4
     holders_from: curated
@@ -44,7 +47,7 @@ COURT = """\
     districts: supreme-court
     seats_by_district:
       "1": 3
-    partisan: true
+    ballot: party-nominated
     selection: contested
     term_years: 10
     holders_from: curated
@@ -56,7 +59,7 @@ GOVERNOR = """\
     title: Governor
     category: statewide
     seats: 1
-    partisan: true
+    ballot: party-nominated
     selection: contested
     term_years: 4
     holders_from: openstates
@@ -68,8 +71,10 @@ COMPTROLLER_HOLDER = """\
     office: comptroller
     name: Alex Comptroller
     party: Democratic
-    started_on: 2023-01-09
-    term_ends_on: 2027-01-11
+    took_office_on: 2023-01-09
+    terms:
+      - began_on: 2023-01-09
+        ends_on: 2027-01-11
     sources:
       - https://example.gov/comptroller
 """
@@ -79,7 +84,7 @@ JUSTICE_HOLDER = """\
     district: "2"
     name: Blake Justice
     party: Republican
-    started_on: 2020-12-07
+    took_office_on: 2020-12-07
     next_election: 2030-11-05
     next_election_kind: retention
     sources:
@@ -107,7 +112,7 @@ offices:
     title: Railroad Commissioner
     category: commission
     seats: 3
-    partisan: true
+    ballot: party-nominated
     selection: contested
     term_years: 6
     holders_from: curated
@@ -221,7 +226,7 @@ HOUSE = """\
     category: legislature
     seats: 1
     districts: lower
-    partisan: true
+    ballot: party-nominated
     selection: contested
     term_years: 2
     holders_from: openstates
@@ -322,9 +327,10 @@ def test_holders_from_open_states_are_left_alone(committing_conn):
     committing_conn.execute(
         """
         INSERT INTO state_officials
-            (person_id, office_id, name, party, started_on, source, source_urls)
+            (person_id, office_id, name, party, took_office_on, terms, source,
+             source_urls)
         SELECT gen_random_uuid(), id, 'Casey Governor', 'Democratic', '2027-01-11',
-               'openstates', '{https://example.gov/governor}'
+               '{[2027-01-11,)}', 'openstates', '{https://example.gov/governor}'
         FROM state_offices WHERE slug = 'governor'
         """
     )
@@ -365,3 +371,340 @@ def test_one_broken_state_leaves_its_rows_alone_and_the_others_load(
     # record_run stores the error's type in front of its message.
     assert run["error"].startswith("ValueError: offices.0.seats: ")
     assert "FAILED tx.yaml: offices.0.seats: " in capsys.readouterr().out
+
+
+TREASURER = """\
+  - slug: treasurer
+    title: Treasurer
+    category: statewide
+    seats: 1
+    ballot: top-two
+    selection: contested
+    term_years: 4
+    holders_from: curated
+    sources:
+      - https://example.gov/treasurer
+"""
+# The comptroller, elected treasurer: the same person's next office.
+COMPTROLLER_ELECTED_TREASURER = f"""\
+  - id: {COMPTROLLER_ID}
+    office: treasurer
+    name: Alex Comptroller
+    took_office_on: 2027-01-11
+    terms:
+      - began_on: 2027-01-11
+        ends_on: 2031-01-13
+    sources:
+      - https://example.gov/canvass
+"""
+NO_TERMS_HOLDER = """\
+  - id: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+    office: treasurer
+    name: Robin Treasurer
+    sources:
+      - https://example.gov/treasurer
+"""
+
+
+def test_an_office_stores_how_its_seat_is_filled(committing_conn):
+    file = illinois(offices=(COMPTROLLER, TREASURER), holders=())
+
+    curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA)
+
+    ballots = rows(committing_conn, "SELECT slug, ballot FROM state_offices ORDER BY 1")
+    assert ballots == [("comptroller", "party-nominated"), ("treasurer", "top-two")]
+
+
+def test_a_holder_stores_when_they_took_office_and_each_term(committing_conn):
+    curated_offices.load(committing_conn, {"il.yaml": ILLINOIS.encode()}, SHA)
+
+    holder = rows(
+        committing_conn,
+        """
+        SELECT took_office_on::text, terms::text
+        FROM state_officials WHERE name = 'Alex Comptroller'
+        """,
+    )
+    # A term runs up to, not including, the day it ends.
+    assert holder == [("2023-01-09", "{[2023-01-09,2027-01-11)}")]
+
+
+def test_a_holder_with_no_terms_is_serving_with_dates_unknown(committing_conn):
+    file = illinois(offices=(TREASURER,), holders=(NO_TERMS_HOLDER,))
+
+    curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA)
+
+    holder = rows(
+        committing_conn, "SELECT took_office_on, terms::text FROM state_officials"
+    )
+    assert holder == [(None, "{(,)}")]
+
+
+def test_one_person_can_hold_rows_in_two_offices(committing_conn):
+    file = illinois(
+        offices=(COMPTROLLER, TREASURER),
+        holders=(COMPTROLLER_HOLDER, COMPTROLLER_ELECTED_TREASURER),
+    )
+
+    curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA)
+
+    holders = rows(
+        committing_conn,
+        """
+        SELECT s.person_id::text, o.slug
+        FROM state_officials AS s JOIN state_offices AS o ON o.id = s.office_id
+        ORDER BY o.slug
+        """,
+    )
+    assert holders == [(COMPTROLLER_ID, "comptroller"), (COMPTROLLER_ID, "treasurer")]
+
+
+def test_taking_out_one_of_a_persons_offices_keeps_the_other(committing_conn):
+    both = illinois(
+        offices=(COMPTROLLER, TREASURER),
+        holders=(COMPTROLLER_HOLDER, COMPTROLLER_ELECTED_TREASURER),
+    )
+    curated_offices.load(committing_conn, {"il.yaml": both.encode()}, SHA)
+    treasurer_only = illinois(
+        offices=(COMPTROLLER, TREASURER), holders=(COMPTROLLER_ELECTED_TREASURER,)
+    )
+
+    curated_offices.load(committing_conn, {"il.yaml": treasurer_only.encode()}, SHA)
+
+    holders = rows(
+        committing_conn,
+        """
+        SELECT o.slug FROM state_officials AS s
+        JOIN state_offices AS o ON o.id = s.office_id
+        """,
+    )
+    assert holders == [("treasurer",)]
+
+
+GOVERNOR_CONTACT = """\
+contacts:
+  - office: governor
+    contact_form: https://example.gov/contact-us
+    phone: 217-555-6830
+    sources:
+      - https://example.gov/contact-us
+  - office: governor
+    person: ocd-person/db3adc7a-d2f8-4e61-a017-bf5d3804ba33
+    name: Casey Governor
+    email: casey@example.gov
+    sources:
+      - https://example.gov/governor
+"""
+
+
+def test_a_states_official_contacts_are_stored(committing_conn):
+    file = illinois(offices=(GOVERNOR,), holders=()) + GOVERNOR_CONTACT
+
+    curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA)
+
+    contacts = rows(
+        committing_conn,
+        """
+        SELECT person_id::text, email, phone, website, contact_form, source_urls, source
+        FROM state_contacts ORDER BY person_id NULLS FIRST
+        """,
+    )
+    assert contacts == [
+        (
+            None,
+            None,
+            "217-555-6830",
+            None,
+            "https://example.gov/contact-us",
+            ["https://example.gov/contact-us"],
+            SHA,
+        ),
+        (
+            "db3adc7a-d2f8-4e61-a017-bf5d3804ba33",
+            "casey@example.gov",
+            None,
+            None,
+            None,
+            ["https://example.gov/governor"],
+            SHA,
+        ),
+    ]
+
+
+def test_contacts_are_replaced_on_each_load(committing_conn):
+    with_contacts = illinois(offices=(GOVERNOR,), holders=()) + GOVERNOR_CONTACT
+    curated_offices.load(committing_conn, {"il.yaml": with_contacts.encode()}, SHA)
+    without = illinois(offices=(GOVERNOR,), holders=())
+
+    curated_offices.load(committing_conn, {"il.yaml": without.encode()}, SHA)
+
+    assert rows(committing_conn, "SELECT count(*) FROM state_contacts") == [(0,)]
+
+
+PINNED_SHA = "c" * 40
+# Written for rules DoPolitics doesn't have yet: a field the pinned rules don't know.
+NEWER_RULES = ILLINOIS.replace("state: IL\n", "state: IL\nnewer_field: true\n")
+
+
+def pinned_to(files: dict[str, bytes]):
+    """Return a pinned commit whose files are the ones given."""
+    return (PINNED_SHA, lambda: files)
+
+
+def test_a_file_needing_newer_rules_loads_from_the_pinned_commit(
+    committing_conn, capsys
+):
+    files = {"il.yaml": NEWER_RULES.encode()}
+    pinned = pinned_to({"il.yaml": ILLINOIS.encode()})
+
+    failed = curated_offices.load(committing_conn, files, SHA, pinned)
+
+    assert failed == []
+    assert rows(committing_conn, "SELECT DISTINCT source FROM state_offices") == [
+        (PINNED_SHA,)
+    ]
+    assert last_run(committing_conn)["source"] == f"{PINNED_SHA[:12]}/il.yaml"
+    assert "loading it from that commit" in capsys.readouterr().out
+
+
+def test_a_state_only_under_newer_rules_is_skipped_not_failed(committing_conn, capsys):
+    files = {"il.yaml": NEWER_RULES.encode()}
+
+    failed = curated_offices.load(committing_conn, files, SHA, pinned_to({}))
+
+    assert failed == []
+    assert rows(committing_conn, "SELECT count(*) FROM state_offices") == [(0,)]
+    assert "SKIPPED il.yaml" in capsys.readouterr().out
+
+
+def test_a_file_that_fails_at_the_pinned_commit_too_fails(committing_conn):
+    files = {"il.yaml": NEWER_RULES.encode()}
+    pinned = pinned_to({"il.yaml": NEWER_RULES.encode()})
+
+    failed = curated_offices.load(committing_conn, files, SHA, pinned)
+
+    assert failed == ["il.yaml"]
+
+
+def test_a_good_file_never_downloads_the_pinned_commit(committing_conn):
+    def never():
+        raise AssertionError("the pinned commit was downloaded")
+
+    failed = curated_offices.load(
+        committing_conn, {"il.yaml": ILLINOIS.encode()}, SHA, (PINNED_SHA, never)
+    )
+
+    assert failed == []
+
+
+def test_the_pinned_commit_is_the_one_in_pyproject():
+    pyproject = (Path(__file__).parents[1] / "pyproject.toml").read_text()
+
+    assert f'rev = "{curated_offices.pinned_commit()}"' in pyproject
+
+
+@pytest.fixture
+def main_run(monkeypatch):
+    """Run main() with the network and database replaced; return what it loaded."""
+    calls = {}
+    monkeypatch.setattr(curated_offices, "latest_commit", lambda repo: "a" * 40)
+    monkeypatch.setattr(curated_offices, "pinned_commit", lambda: PINNED_SHA)
+    monkeypatch.setattr(curated_offices, "download", lambda repo, sha, limit: sha)
+    monkeypatch.setattr(curated_offices, "state_files", lambda archive: {})
+    monkeypatch.setattr(curated_offices, "connect", lambda: nullcontext(None))
+
+    def fake_load(conn, files, sha, pinned):
+        calls["sha"], calls["pinned"] = sha, pinned[0]
+        return []
+
+    monkeypatch.setattr(curated_offices, "load", fake_load)
+
+    def run(*argv):
+        monkeypatch.setattr(sys, "argv", ["curated_offices", *argv])
+        curated_offices.main()
+        return calls
+
+    return run
+
+
+def test_main_loads_the_newest_commit_with_the_pinned_one_to_fall_back_on(main_run):
+    assert main_run() == {"sha": "a" * 40, "pinned": PINNED_SHA}
+
+
+def test_main_loads_the_commit_it_is_given(main_run):
+    assert main_run("--commit", "d" * 40)["sha"] == "d" * 40
+
+
+def test_main_refuses_a_short_commit_id(main_run):
+    with pytest.raises(SystemExit):
+        main_run("--commit", "abc123")
+
+
+def add_open_states_holder(conn, slug, name, person_id=None):
+    """Store a holder the Open States loader wrote, in the office with this slug."""
+    conn.execute(
+        """
+        INSERT INTO state_officials
+            (person_id, office_id, name, took_office_on, terms, source, source_urls)
+        SELECT coalesce(%s::uuid, gen_random_uuid()), id, %s, '2019-01-14',
+               '{[2019-01-14,2027-01-04)}', 'openstates',
+               '{https://github.com/openstates/people/blob/x/p.yml}'
+        FROM state_offices WHERE slug = %s
+        """,
+        [person_id, name, slug],
+    )
+    conn.commit()
+
+
+# The governor's office, now with its holders listed in the file.
+CURATED_GOVERNOR = GOVERNOR.replace("holders_from: openstates", "holders_from: curated")
+CURATED_GOVERNOR_HOLDER = """\
+  - id: 5f2b6a0e-7c1d-4e8a-9b3f-2d4c6e8a0b1c
+    office: governor
+    name: Casey Governor
+    sources:
+      - https://example.gov/governor
+"""
+
+
+def test_an_office_turned_curated_loses_its_open_states_holders(committing_conn):
+    open_states = illinois(offices=(GOVERNOR,), holders=())
+    curated_offices.load(committing_conn, {"il.yaml": open_states.encode()}, SHA)
+    add_open_states_holder(committing_conn, "governor", "Casey Governor (Open States)")
+    curated = illinois(offices=(CURATED_GOVERNOR,), holders=(CURATED_GOVERNOR_HOLDER,))
+
+    curated_offices.load(committing_conn, {"il.yaml": curated.encode()}, SHA)
+
+    holders = rows(committing_conn, "SELECT name, source FROM state_officials")
+    assert holders == [("Casey Governor", "curated")]
+
+
+def test_a_curated_holder_with_an_open_states_id_becomes_curated(committing_conn):
+    open_states = illinois(offices=(GOVERNOR,), holders=())
+    curated_offices.load(committing_conn, {"il.yaml": open_states.encode()}, SHA)
+    same_id = "5f2b6a0e-7c1d-4e8a-9b3f-2d4c6e8a0b1c"
+    add_open_states_holder(committing_conn, "governor", "Casey Governor", same_id)
+    curated = illinois(offices=(CURATED_GOVERNOR,), holders=(CURATED_GOVERNOR_HOLDER,))
+
+    curated_offices.load(committing_conn, {"il.yaml": curated.encode()}, SHA)
+
+    holders = rows(
+        committing_conn, "SELECT person_id::text, source FROM state_officials"
+    )
+    assert holders == [(same_id, "curated")]
+
+
+def test_open_states_holders_in_its_own_offices_stay(committing_conn):
+    file = illinois(offices=(GOVERNOR, COMPTROLLER), holders=(COMPTROLLER_HOLDER,))
+    curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA)
+    add_open_states_holder(committing_conn, "governor", "Casey Governor")
+
+    curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA)
+
+    holders = rows(
+        committing_conn, "SELECT name, source FROM state_officials ORDER BY 1"
+    )
+    assert holders == [
+        ("Alex Comptroller", "curated"),
+        ("Casey Governor", "openstates"),
+    ]

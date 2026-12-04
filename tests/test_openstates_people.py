@@ -31,7 +31,7 @@ offices:
     title: Governor
     category: statewide
     seats: 1
-    partisan: true
+    ballot: party-nominated
     selection: contested
     term_years: 4
     holders_from: openstates
@@ -41,7 +41,7 @@ offices:
     category: legislature
     seats: 1
     districts: upper
-    partisan: true
+    ballot: party-nominated
     selection: contested
     term_years: 4
     holders_from: openstates
@@ -51,7 +51,7 @@ offices:
     category: legislature
     seats: 1
     districts: lower
-    partisan: true
+    ballot: party-nominated
     selection: contested
     term_years: 2
     holders_from: openstates
@@ -60,7 +60,7 @@ offices:
     title: Comptroller
     category: statewide
     seats: 1
-    partisan: true
+    ballot: party-nominated
     selection: contested
     term_years: 4
     holders_from: curated
@@ -69,7 +69,7 @@ holders:
   - id: 1b4e28ba-2fa1-11d2-883f-0016d3cca427
     office: comptroller
     name: Alex Comptroller
-    started_on: 2023-01-09
+    took_office_on: 2023-01-09
     sources: [https://example.gov/comptroller]
 district_names:
   lower:
@@ -157,7 +157,7 @@ def holders(conn):
     return conn.execute(
         """
         SELECT o.slug, s.person_id::text, s.name, s.district_codes, s.seat_label,
-               s.party, s.started_on, s.source
+               s.party, s.took_office_on, s.source
         FROM state_officials AS s JOIN state_offices AS o ON o.id = s.office_id
         ORDER BY o.slug, s.name
         """
@@ -468,7 +468,7 @@ offices:
     title: Railroad Commissioner
     category: commission
     seats: 3
-    partisan: true
+    ballot: party-nominated
     selection: contested
     term_years: 6
     holders_from: curated
@@ -481,3 +481,33 @@ offices:
     assert failed == []
     # No Open States run was recorded after the curated one.
     assert last_run(committing_conn)["job"] == "curated_offices"
+
+
+def test_a_holders_role_dates_become_their_term(illinois_offices):
+    senator = person(
+        SENATOR_ID,
+        "Sam Senator",
+        "upper",
+        district="13",
+        start="2023-01-11",
+        end="2027-01-13",
+    )
+
+    openstates_people.load(
+        illinois_offices,
+        people(governor=GOVERNOR, senator=senator, rep=REP),
+        SHA,
+        TODAY,
+    )
+
+    terms = illinois_offices.execute(
+        """
+        SELECT name, took_office_on::text, terms::text FROM state_officials
+        WHERE source = 'openstates' ORDER BY name
+        """
+    ).fetchall()
+    assert terms == [
+        ("Gale Governor", "2019-01-14", "{[2019-01-14,)}"),
+        ("Riley Rep", "2023-01-11", "{[2023-01-11,)}"),
+        ("Sam Senator", "2023-01-11", "{[2023-01-11,2027-01-13)}"),
+    ]

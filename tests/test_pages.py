@@ -17,6 +17,7 @@ from helpers import (
     add_generated,
     add_illinois_state_officials,
     add_members,
+    add_state_contact,
     add_state_office,
     add_state_official,
     add_terms,
@@ -1944,7 +1945,7 @@ def test_office_tile_shows_who_they_are_and_how_to_reach_them(client, conn):
         senate,
         "Frankie Senator",
         district_codes=["048"],
-        started_on=date(2021, 2, 6),
+        took_office_on=date(2021, 2, 6),
         phone="217-555-0100",
         email="frankie@example.gov",
         website="https://example.gov/frankie",
@@ -2006,14 +2007,17 @@ def test_office_tile_says_how_a_partisan_seat_is_filled_and_when_the_term_ends(
 ):
     governor = add_state_office(conn, "governor", "Governor", term_years=4)
     person_id = add_state_official(
-        conn, governor, "Harper Governor", term_ends_on=date(2027, 1, 11)
+        conn,
+        governor,
+        "Harper Governor",
+        terms=[(date(2023, 1, 9), date(2099, 1, 11))],
     )
 
     tile = office_tile(client, person_id)
 
     assert "<h3>When you get a say</h3>" in tile
     assert "A 4-year term, filled in a partisan election." in tile
-    assert "This term ends Jan 11, 2027." in tile
+    assert "This term ends Jan 11, 2099." in tile
     assert "Next election" not in tile
 
 
@@ -2024,7 +2028,7 @@ def test_office_tile_says_a_nonpartisan_seat_is_filled_without_parties(client, c
         "State Senator",
         "legislature",
         "upper",
-        partisan=False,
+        ballot="nonpartisan",
     )
     person_id = add_state_official(
         conn, senate, "Ned Senator", party=None, district_codes=["048"]
@@ -2043,7 +2047,7 @@ def test_office_tile_explains_a_retention_vote(client, conn):
         "supreme-court",
         "Justice of the Supreme Court",
         "court",
-        partisan=False,
+        ballot="nonpartisan",
         selection="retention",
         term_years=10,
     )
@@ -2177,3 +2181,44 @@ def test_office_tile_refuses_an_id_that_is_not_a_uuid(client):
     response = client.get("/tiles/state-officials/not-an-id")
 
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("ballot", "words"),
+    [
+        ("party-nominated", "filled in a partisan election."),
+        (
+            "top-two",
+            (
+                "filled in a top-two election: every candidate runs in one primary,"
+                " and the top two face off."
+            ),
+        ),
+        (
+            "top-four",
+            "filled in a top-four primary, then a ranked-choice general election.",
+        ),
+        ("nonpartisan", "filled in a nonpartisan election."),
+    ],
+)
+def test_office_tile_says_how_each_kind_of_ballot_fills_the_seat(
+    client, conn, ballot, words
+):
+    governor = add_state_office(conn, "governor", "Governor", ballot=ballot)
+    person_id = add_state_official(conn, governor, "Harper Governor")
+
+    tile = office_tile(client, person_id)
+
+    assert f"A 4-year term, {words}" in tile
+
+
+def test_office_tile_cites_an_official_contacts_source(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+    add_state_contact(conn, governor, contact_form="https://example.gov/contact")
+
+    tile = office_tile(client, person_id)
+
+    assert 'href="https://example.gov/contact" rel="noopener"' in tile
+    assert "Sources:" in tile
+    assert ">example.gov<" in tile

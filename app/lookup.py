@@ -36,5 +36,7 @@ def lookup(
         "senators": senators,
         "representative": representatives[0] if representatives else None,
         "state_districts": state_districts,
-        "state_officials": find_state_officials(conn, state_fips, state_districts),
+        "state_officials": find_state_officials(
+            conn, state_fips, state_districts, on_date
+        ),
     }

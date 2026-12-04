@@ -337,19 +337,29 @@ DoPolitics loads each state's offices every night from the newest commit of [sta
 
 No DoPolitics pull request or deploy is needed.
 
+### Checking a state-officeholders pull request before it merges
+
+Load the pull request's commit into the local database, then look at the site:
+
+```
+uv run --env-file .env python -m ingest.curated_offices --commit <full 40-character commit>
+uv run --env-file .env python -m ingest.openstates_people
+```
+
+`gh pr view <number> --json headRefOid -q .headRefOid` (from `~/Projects/state-officeholders`) prints the commit. Run the loader again without `--commit` afterwards, so the local database matches `main`.
+
 ### Changing the format (a new field or rule in `models.py`)
 
-The order matters:
+The research session proposes the change before writing it, and Joe decides with DoPolitics's cost in hand. The two repositories need not merge together: when a newest state file fails the rules DoPolitics has pinned, the nightly job loads that state from the pinned commit instead and logs `il.yaml: fails the rules pinned at <commit> (...); loading it from that commit`. A state that exists only under the newer rules is skipped (`SKIPPED`), not failed. So:
 
-1. In state-officeholders, add the field without using it in any state file yet. Merge.
+1. Merge the state-officeholders change whenever it is ready. The site keeps every state, as of the pinned commit, until step 2.
 2. In DoPolitics, move the pinned commit forward on a branch, together with any loader or table change the field needs:
 
    ```
    uv add "state-officeholders @ git+https://github.com/jrwiegsDev/state-officeholders@<new commit>"
    ```
 
-   Run the tests, open a pull request, merge; Render deploys.
-3. Only then start using the field in the state files.
+   Run the tests, open a pull request, merge; Render deploys, and the next run loads the newest files again.
 
 ### Loading state legislative maps in production
 
@@ -378,7 +388,7 @@ FAILED tx.yaml: offices.0.seats: Input should be greater than or equal to 1
 
 That state kept the rows it had, and every other state loaded. Nothing on the site broke.
 
-- If the field is one DoPolitics does not know yet (`Extra inputs are not permitted`), the file uses a format change before DoPolitics took it: finish step 2 above.
+- A file that fails only because the format moved ahead is not a failure: it loads from the pinned commit (see above). A run fails when the file fails at the pinned commit too.
 - Otherwise the file breaks a rule. Fix it in a state-officeholders pull request; its CI shows the same error. The next run loads it.
 
 ### When the Open States step fails on a state

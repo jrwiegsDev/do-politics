@@ -11,6 +11,7 @@ from helpers import (
     add,
     add_action_link,
     add_illinois_state_officials,
+    add_state_contact,
     add_state_office,
     add_state_official,
     names,
@@ -243,7 +244,7 @@ def test_one_official_has_their_office_district_and_contacts(conn):
         senate,
         "Frankie Senator",
         district_codes=["048"],
-        started_on=date(2021, 2, 6),
+        took_office_on=date(2021, 2, 6),
         phone="217-555-0100",
         email="frankie@example.gov",
         website="https://example.gov/frankie",
@@ -259,13 +260,13 @@ def test_one_official_has_their_office_district_and_contacts(conn):
     assert found["category"] == "legislature"
     assert found["state_fips"] == "17"
     assert found["district_names"] == ["State Senate District 48"]
-    assert found["started_on"] == date(2021, 2, 6)
+    assert found["took_office_on"] == date(2021, 2, 6)
     assert found["phone"] == "217-555-0100"
     assert found["email"] == "frankie@example.gov"
     assert found["office_sources"] == ["https://example.gov/constitution"]
     assert found["holder_sources"] == ["https://example.gov/frankie.yml"]
-    assert (found["partisan"], found["selection"], found["term_years"]) == (
-        True,
+    assert (found["ballot"], found["selection"], found["term_years"]) == (
+        "party-nominated",
         "contested",
         4,
     )
@@ -387,3 +388,112 @@ def test_each_site_is_listed_once():
 
 def test_a_source_that_is_not_a_web_address_is_left_out():
     assert source_links(["javascript:alert(1)"], ["http://example.gov/a"]) == []
+
+
+def test_a_holder_elect_is_not_shown_before_their_term_begins(conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    add_state_official(
+        conn, governor, "Outgoing Governor", terms=[(None, date(2026, 12, 7))]
+    )
+    add_state_official(
+        conn, governor, "Incoming Governor", terms=[(date(2026, 12, 7), None)]
+    )
+
+    before = find_state_officials(conn, "17", [], on_date=date(2026, 12, 6))
+    on_the_day = find_state_officials(conn, "17", [], on_date=date(2026, 12, 7))
+
+    assert before is not None and on_the_day is not None
+    assert names(before["statewide"]) == ["Outgoing Governor"]
+    assert names(on_the_day["statewide"]) == ["Incoming Governor"]
+
+
+def test_a_re_elected_holder_is_shown_through_both_terms(conn):
+    treasurer = add_state_office(conn, "treasurer", "Treasurer")
+    add_state_official(
+        conn,
+        treasurer,
+        "Quinn Treasurer",
+        terms=[
+            (date(2023, 1, 16), date(2027, 1, 18)),
+            (date(2027, 1, 18), date(2031, 1, 20)),
+        ],
+    )
+
+    for day in (date(2027, 1, 17), date(2027, 1, 18), date(2030, 6, 1)):
+        found = find_state_officials(conn, "17", [], on_date=day)
+        assert found is not None
+        assert names(found["statewide"]) == ["Quinn Treasurer"], day
+
+
+def test_the_office_tile_finds_the_office_a_person_holds_on_the_day(conn):
+    attorney_general = add_state_office(conn, "attorney-general", "Attorney General")
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(
+        conn, attorney_general, "Phil Lawyer", terms=[(None, date(2027, 1, 12))]
+    )
+    add_state_official(
+        conn,
+        governor,
+        "Phil Lawyer",
+        person_id=person_id,
+        terms=[(date(2027, 1, 12), date(2031, 1, 14))],
+    )
+
+    as_attorney_general = find_state_official(conn, person_id, date(2027, 1, 11))
+    as_governor = find_state_official(conn, person_id, date(2027, 1, 12))
+
+    assert as_attorney_general is not None and as_governor is not None
+    assert as_attorney_general["title"] == "Attorney General"
+    assert as_attorney_general["term_ends_on"] == date(2027, 1, 12)
+    assert as_governor["title"] == "Governor"
+    assert as_governor["term_ends_on"] == date(2031, 1, 14)
+
+
+def test_nobody_is_found_for_a_person_out_of_office_on_the_day(conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(
+        conn, governor, "Former Governor", terms=[(None, date(2026, 12, 7))]
+    )
+
+    assert find_state_official(conn, person_id, date(2026, 12, 7)) is None
+
+
+def test_a_persons_contact_comes_before_the_offices_and_open_states(conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(
+        conn,
+        governor,
+        "Harper Governor",
+        email="harper@gmail.example",
+        phone="217-555-0000",
+        contact_form="https://old.example.gov/form",
+        website="https://example.gov/harper",
+    )
+    add_state_contact(
+        conn, governor, contact_form="https://example.gov/contact", phone="217-555-1111"
+    )
+    add_state_contact(conn, governor, person_id, email="harper@example.gov")
+
+    found = find_state_official(conn, person_id, ON_DATE)
+
+    assert found is not None
+    assert found["email"] == "harper@example.gov"  # the person's
+    assert found["contact_form"] == "https://example.gov/contact"  # the office's
+    assert found["phone"] == "217-555-1111"  # the office's
+    assert found["website"] == "https://example.gov/harper"  # Open States'
+    assert found["contact_sources"] == [
+        "https://example.gov/contact-page",
+        "https://example.gov/contact-page",
+    ]
+
+
+def test_another_persons_contact_is_never_used(conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor", email="h@x.gov")
+    add_state_contact(conn, governor, str(uuid4()), email="someone@else.gov")
+
+    found = find_state_official(conn, person_id, ON_DATE)
+
+    assert found is not None
+    assert found["email"] == "h@x.gov"
+    assert found["contact_sources"] == []

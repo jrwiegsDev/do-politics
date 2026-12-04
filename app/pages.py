@@ -359,7 +359,11 @@ def office_tile(request: Request, conn: Conn, person_id: UUID) -> HTMLResponse:
     context = {
         "official": official,
         "state_name": NAME_BY_FIPS[official["state_fips"]],
-        "sources": source_links(official["holder_sources"], official["office_sources"]),
+        # A contact's sources are official pages, cited with the office's.
+        "sources": source_links(
+            official["holder_sources"],
+            official["office_sources"] + official["contact_sources"],
+        ),
     }
     return templates.TemplateResponse(request, "_office.html", context)
 

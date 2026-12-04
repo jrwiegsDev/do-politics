@@ -24,6 +24,8 @@ from datetime import date
 from uuid import UUID
 
 import yaml
+from psycopg.types.multirange import Multirange
+from psycopg.types.range import Range
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ingest.db import connect
@@ -118,7 +120,7 @@ class Office:
     slug: str
     category: str
     district_chamber: str | None
-    partisan: bool
+    ballot: str
 
 
 STATES_SQL = """
@@ -129,7 +131,7 @@ ORDER BY state_fips;
 """
 
 OFFICES_SQL = """
-SELECT id, slug, category, district_chamber, partisan
+SELECT id, slug, category, district_chamber, ballot
 FROM state_offices
 WHERE state_fips = %(state_fips)s
   AND holders_from = 'openstates';
@@ -152,20 +154,20 @@ WHERE level = 'state'
 
 UPSERT_HOLDER_SQL = """
 INSERT INTO state_officials
-    (person_id, office_id, district_codes, seat_label, name, party, started_on,
-     term_ends_on, phone, office_address, email, website, contact_form,
+    (person_id, office_id, district_codes, seat_label, name, party, took_office_on,
+     terms, phone, office_address, email, website, contact_form,
      source, source_urls)
 VALUES
     (%(person_id)s, %(office_id)s, %(district_codes)s, %(seat_label)s, %(name)s,
-     %(party)s, %(started_on)s, %(term_ends_on)s, %(phone)s, %(office_address)s,
+     %(party)s, %(took_office_on)s, %(terms)s, %(phone)s, %(office_address)s,
      %(email)s, %(website)s, %(contact_form)s, 'openstates', %(source_urls)s)
 ON CONFLICT (person_id, office_id) DO UPDATE SET
     district_codes = EXCLUDED.district_codes,
     seat_label = EXCLUDED.seat_label,
     name = EXCLUDED.name,
     party = EXCLUDED.party,
-    started_on = EXCLUDED.started_on,
-    term_ends_on = EXCLUDED.term_ends_on,
+    took_office_on = EXCLUDED.took_office_on,
+    terms = EXCLUDED.terms,
     phone = EXCLUDED.phone,
     office_address = EXCLUDED.office_address,
     email = EXCLUDED.email,
@@ -352,9 +354,16 @@ def holder_rows(
                     "district_codes": codes,
                     "seat_label": seat,
                     "name": person.name,
-                    "party": party_on(person, today) if office.partisan else None,
-                    "started_on": role.start_date,
-                    "term_ends_on": role.end_date,
+                    # Top-two and top-four ballots print a party too.
+                    "party": (
+                        party_on(person, today)
+                        if office.ballot != "nonpartisan"
+                        else None
+                    ),
+                    # Open States gives the role's dates: its start is the
+                    # first day of the person's stretch in the office.
+                    "took_office_on": role.start_date,
+                    "terms": Multirange([Range(role.start_date, role.end_date, "[)")]),
                     **contacts(person),
                     "source_urls": sources,
                 }

@@ -1,4 +1,11 @@
 {% from "_photo.html" import photo %}
+{# How each kind of ballot fills a seat, in the words the tile uses. #}
+{% set BALLOT_WORDS = {
+  "party-nominated": "a partisan election",
+  "top-two": "a top-two election: every candidate runs in one primary, and the top two face off",
+  "top-four": "a top-four primary, then a ranked-choice general election",
+  "nonpartisan": "a nonpartisan election",
+} %}
 {# A state official's tile, in the member slot. A state office has no votes
    on record here, so instead of votes the tile says when voters get a say.
    "What this office does" and "How this reaches you" join it once their
@@ -11,8 +18,8 @@
     <h2>{{ official.name }}</h2>
     <p class="official-role">{{ official.title }}{% if official.seat_label %}, {{ official.seat_label }}{% endif %} ({{ official.party or "Nonpartisan" }})</p>
     <p class="official-role">{% if official.district_names %}{{ official.district_names | join(" · ") }}{% else %}Statewide, {{ state_name }}{% endif %}</p>
-    {% if official.started_on %}
-    <p class="service">In office since {{ official.started_on | long_date }}</p>
+    {% if official.took_office_on %}
+    <p class="service">In office since {{ official.took_office_on | long_date }}</p>
     {% endif %}
     {# Only a web address is ever made into a link. #}
     <ul class="contact contact-links">
@@ -46,7 +53,7 @@
   {% if official.selection == "retention" %}
   <li>A {{ official.term_years }}-year term. Voters decide in a yes-or-no retention vote whether to keep the person in office.</li>
   {% else %}
-  <li>A {{ official.term_years }}-year term, filled in a {{ "partisan" if official.partisan else "nonpartisan" }} election.</li>
+  <li>A {{ official.term_years }}-year term, filled in {{ BALLOT_WORDS[official.ballot] }}.</li>
   {% endif %}
   {% if official.term_ends_on %}
   <li>This term ends {{ official.term_ends_on | long_date }}.</li>

@@ -2,21 +2,39 @@
 
 The newest commit of the repository's main branch is downloaded, each state
 file in data/ is checked with the repository's own rules (installed as the
-state-officeholders package), and each state is loaded in its own
-transaction. A state whose file breaks a rule keeps the rows it had, and the
-other states still load.
+state-officeholders package, pinned to one commit), and each state is loaded
+in its own transaction. A state whose file breaks a rule keeps the rows it
+had, and the other states still load.
+
+The repository can change its rules before DoPolitics moves its pin. Its own
+checks pass every file on main against its newest rules, so a newest file
+that fails the pinned rules was written for rules DoPolitics doesn't have
+yet: that state is loaded from the pinned commit instead, and logged. A
+state that exists only under the newer rules is skipped until the pin moves.
 
 Usage:
     uv run --env-file .env python -m ingest.curated_offices
+    uv run --env-file .env python -m ingest.curated_offices --commit <sha>
+
+--commit loads one commit instead of the newest, such as a pull request's
+branch, to check it on a local database before it merges.
 """
 
+import argparse
+import json
 import re
 import sys
+from collections.abc import Callable
+from functools import cache
+from importlib.metadata import distribution
+from uuid import UUID
 
 import yaml
 from psycopg.types.json import Jsonb
+from psycopg.types.multirange import Multirange
+from psycopg.types.range import Range
 from pydantic import ValidationError
-from state_officeholders.models import StateFile
+from state_officeholders.models import Holder, StateFile
 
 from ingest.db import connect
 from ingest.github_archive import download, latest_commit, read_files
@@ -38,10 +56,10 @@ STATE_FILE_NAME = re.compile(r"^[a-z]{2}\.yaml$")
 UPSERT_OFFICE_SQL = """
 INSERT INTO state_offices
     (state_fips, slug, title, category, seats, district_chamber, seats_by_district,
-     partisan, selection, term_years, holders_from, source_urls, source)
+     ballot, selection, term_years, holders_from, source_urls, source)
 VALUES
     (%(state_fips)s, %(slug)s, %(title)s, %(category)s, %(seats)s,
-     %(district_chamber)s, %(seats_by_district)s, %(partisan)s, %(selection)s,
+     %(district_chamber)s, %(seats_by_district)s, %(ballot)s, %(selection)s,
      %(term_years)s, %(holders_from)s, %(source_urls)s, %(source)s)
 ON CONFLICT (state_fips, slug) DO UPDATE SET
     title = EXCLUDED.title,
@@ -49,7 +67,7 @@ ON CONFLICT (state_fips, slug) DO UPDATE SET
     seats = EXCLUDED.seats,
     district_chamber = EXCLUDED.district_chamber,
     seats_by_district = EXCLUDED.seats_by_district,
-    partisan = EXCLUDED.partisan,
+    ballot = EXCLUDED.ballot,
     selection = EXCLUDED.selection,
     term_years = EXCLUDED.term_years,
     holders_from = EXCLUDED.holders_from,
@@ -77,37 +95,71 @@ VALUES (%(office_id)s, %(position)s, %(label)s, %(url)s);
 
 UPSERT_HOLDER_SQL = """
 INSERT INTO state_officials
-    (person_id, office_id, district_codes, seat_label, name, party, started_on,
-     term_ends_on, next_election, next_election_kind, source, source_urls)
+    (person_id, office_id, district_codes, seat_label, name, party, took_office_on,
+     terms, next_election, next_election_kind, source, source_urls)
 VALUES
     (%(person_id)s, %(office_id)s, %(district_codes)s, %(seat_label)s, %(name)s,
-     %(party)s, %(started_on)s, %(term_ends_on)s, %(next_election)s,
+     %(party)s, %(took_office_on)s, %(terms)s, %(next_election)s,
      %(next_election_kind)s, 'curated', %(source_urls)s)
 ON CONFLICT (person_id, office_id) DO UPDATE SET
     district_codes = EXCLUDED.district_codes,
     seat_label = EXCLUDED.seat_label,
     name = EXCLUDED.name,
     party = EXCLUDED.party,
-    started_on = EXCLUDED.started_on,
-    term_ends_on = EXCLUDED.term_ends_on,
+    -- A holder Open States loaded, now listed in the file, becomes curated.
+    source = EXCLUDED.source,
+    took_office_on = EXCLUDED.took_office_on,
+    terms = EXCLUDED.terms,
     next_election = EXCLUDED.next_election,
     next_election_kind = EXCLUDED.next_election_kind,
     source_urls = EXCLUDED.source_urls,
     updated_at = now();
 """
 
+# A holder is a person in an office: the same person can hold rows in two
+# offices whose terms follow one another, so a row stays only while its
+# (person, office) pair is still in the file.
 DELETE_MISSING_HOLDERS_SQL = """
 DELETE FROM state_officials AS holder
 USING state_offices AS office
 WHERE holder.office_id = office.id
   AND office.state_fips = %(state_fips)s
   AND holder.source = 'curated'
-  AND NOT (holder.person_id = ANY(%(person_ids)s));
+  AND (holder.person_id, holder.office_id) NOT IN (
+      SELECT * FROM unnest(%(person_ids)s::uuid[], %(office_ids)s::bigint[])
+  );
+"""
+
+# An office whose holders the file now lists (it was Open States' before, and
+# Open States let a term lapse) drops the rows the Open States loader wrote:
+# that loader no longer looks at the office, so nothing else would.
+DELETE_OPEN_STATES_IN_CURATED_SQL = """
+DELETE FROM state_officials AS holder
+USING state_offices AS office
+WHERE holder.office_id = office.id
+  AND office.state_fips = %(state_fips)s
+  AND office.holders_from = 'curated'
+  AND holder.source = 'openstates';
 """
 
 DELETE_DISTRICT_NAMES_SQL = """
 DELETE FROM state_district_names
 WHERE state_fips = %(state_fips)s;
+"""
+
+DELETE_CONTACTS_SQL = """
+DELETE FROM state_contacts AS contact
+USING state_offices AS office
+WHERE contact.office_id = office.id
+  AND office.state_fips = %(state_fips)s;
+"""
+
+INSERT_CONTACT_SQL = """
+INSERT INTO state_contacts
+    (office_id, person_id, email, phone, website, contact_form, source_urls, source)
+VALUES
+    (%(office_id)s, %(person_id)s, %(email)s, %(phone)s, %(website)s,
+     %(contact_form)s, %(source_urls)s, %(source)s);
 """
 
 INSERT_DISTRICT_NAME_SQL = """
@@ -117,6 +169,34 @@ VALUES
     (%(state_fips)s, %(chamber)s, %(name)s, %(codes)s, %(seat_label)s, %(note)s,
      %(source)s);
 """
+
+
+def person_uuid(person: str | UUID | None) -> UUID | None:
+    """Return a contact's person as a UUID: Open States writes "ocd-person/<uuid>"."""
+    if person is None or isinstance(person, UUID):
+        return person
+    return UUID(person.removeprefix("ocd-person/"))
+
+
+def pinned_commit() -> str:
+    """Return the commit of state-officeholders that the installed package came from.
+
+    uv records it in the package's direct_url.json when it installs from git.
+    """
+    record = json.loads(
+        distribution("state-officeholders").read_text("direct_url.json") or "{}"
+    )
+    return record["vcs_info"]["commit_id"]
+
+
+def terms_range(holder: Holder) -> Multirange:
+    """Return the holder's terms as date ranges, each up to, not including, its end.
+
+    A holder whose file lists no terms is serving with dates unknown: one
+    range open at both ends.
+    """
+    ranges = [Range(term.began_on, term.ends_on, "[)") for term in holder.terms]
+    return Multirange(ranges or [Range(None, None)])
 
 
 def state_file_name(parts: tuple[str, ...]) -> str | None:
@@ -176,7 +256,7 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                 "seats": office.seats,
                 "district_chamber": office.districts,
                 "seats_by_district": Jsonb(office.seats_by_district),
-                "partisan": office.partisan,
+                "ballot": office.ballot.value,
                 "selection": office.selection.value,
                 "term_years": office.term_years,
                 "holders_from": office.holders_from.value,
@@ -212,8 +292,8 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                 "seat_label": holder.seat,
                 "name": holder.name,
                 "party": holder.party,
-                "started_on": holder.started_on,
-                "term_ends_on": holder.term_ends_on,
+                "took_office_on": holder.took_office_on,
+                "terms": terms_range(holder),
                 "next_election": holder.next_election,
                 "next_election_kind": kind.value if kind else None,
                 "source_urls": list(holder.sources),
@@ -226,8 +306,29 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
             {
                 "state_fips": state_fips,
                 "person_ids": [holder.id for holder in state_file.holders],
+                "office_ids": [
+                    office_ids[holder.office] for holder in state_file.holders
+                ],
             },
         )
+
+        cur.execute(DELETE_OPEN_STATES_IN_CURATED_SQL, {"state_fips": state_fips})
+
+        # Official contacts replace the state's rows on every load.
+        cur.execute(DELETE_CONTACTS_SQL, {"state_fips": state_fips})
+        for contact in state_file.contacts:
+            contact_row = {
+                "office_id": office_ids[contact.office],
+                "person_id": person_uuid(contact.person),
+                "email": contact.email,
+                "phone": contact.phone,
+                "website": contact.website,
+                "contact_form": contact.contact_form,
+                "source_urls": list(contact.sources),
+                "source": sha,
+            }
+            cur.execute(INSERT_CONTACT_SQL, contact_row)
+            written += 1
 
         # The Open States loader reads these to place each legislator.
         cur.execute(DELETE_DISTRICT_NAMES_SQL, {"state_fips": state_fips})
@@ -247,8 +348,18 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
     return written
 
 
-def load(conn, files: dict[str, bytes], sha: str) -> list[str]:
+# The pinned commit and a function returning its state files, downloaded
+# only if a newer file needs them.
+Pinned = tuple[str, Callable[[], dict[str, bytes]]]
+
+
+def load(
+    conn, files: dict[str, bytes], sha: str, pinned: Pinned | None = None
+) -> list[str]:
     """Load each state file as its own recorded run. Returns the files that failed.
+
+    With pinned, a file that fails the pinned rules is loaded from the pinned
+    commit instead, or skipped if the pinned commit has no such file.
 
     One state failing (a file that breaks a rule) should not stop the rest,
     so every kind of error is caught here, which the linter would otherwise
@@ -256,24 +367,52 @@ def load(conn, files: dict[str, bytes], sha: str) -> list[str]:
     """
     failed = []
     for name in sorted(files):
+        source_sha, content = sha, files[name]
+        if pinned is not None and pinned[0] != sha:
+            try:
+                parse(name, content)
+            except ValueError as newer:
+                pinned_sha, pinned_files = pinned[0], pinned[1]()
+                if name not in pinned_files:
+                    print(f"SKIPPED {name}: needs rules newer than {pinned_sha[:12]}")
+                    continue
+                print(
+                    f"{name}: fails the rules pinned at {pinned_sha[:12]} ({newer});"
+                    " loading it from that commit"
+                )
+                source_sha, content = pinned_sha, pinned_files[name]
         try:
-            with record_run(conn, JOB, f"{sha[:12]}/{name}") as run:
-                run.rows_loaded = load_state(conn, parse(name, files[name]), sha)
+            with record_run(conn, JOB, f"{source_sha[:12]}/{name}") as run:
+                run.rows_loaded = load_state(conn, parse(name, content), source_sha)
         except Exception as exc:  # noqa: BLE001
             failed.append(name)
             print(f"FAILED {name}: {exc}")
             continue
-        print(f"{name}: {run.rows_loaded} rows from {sha[:12]}")
+        print(f"{name}: {run.rows_loaded} rows from {source_sha[:12]}")
     return failed
 
 
 def main() -> None:
     configure_logging()
-    sha = latest_commit(REPO)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument(
+        "--commit",
+        help="load this commit (40 hex characters) instead of the newest on main",
+    )
+    args = parser.parse_args()
+    if args.commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.commit):
+        parser.error("--commit takes a full 40-character commit id")
+
+    sha = args.commit or latest_commit(REPO)
     files = state_files(download(REPO, sha, MAX_BYTES))
     print(f"{len(files)} state files at {REPO}@{sha[:12]}")
+    pinned_sha = pinned_commit()
+    pinned: Pinned = (
+        pinned_sha,
+        cache(lambda: state_files(download(REPO, pinned_sha, MAX_BYTES))),
+    )
     with connect() as conn:
-        failed = load(conn, files, sha)
+        failed = load(conn, files, sha, pinned)
     if failed:
         sys.exit(f"{len(failed)} of {len(files)} failed: {', '.join(failed)}")
 
