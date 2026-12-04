@@ -1,7 +1,17 @@
-"""Find the state legislators and statewide officials for a point's districts."""
+"""Find a point's state legislators and statewide officials, and one official's tile.
+
+A holder is shown on a day their terms contain: terms is a datemultirange,
+one range per term, so a holder-elect appears on the day their term begins
+and a holder whose term has ended drops out the same day, between loads.
+"""
+
+from datetime import date
+from urllib.parse import urlsplit
 
 import psycopg
 from psycopg.rows import dict_row
+
+from ingest.congress import today_in_washington
 
 STATE_HAS_OFFICES_SQL = """
 SELECT EXISTS (
@@ -11,13 +21,15 @@ SELECT EXISTS (
 
 # A legislator is found when one of their district codes is the point's
 # district in their own chamber. A statewide official is found for everyone
-# in the state. An office with nobody loaded has no rows to join, so it is
-# left out: that is a gap in our data, not a vacancy.
+# in the state. An office with nobody serving today has no rows to join, so
+# it is left out: that is a gap in our data, not a vacancy.
 FIND_STATE_OFFICIALS_SQL = """
-SELECT office.category, office.title, holder.name, holder.party, holder.seat_label
+SELECT office.category, office.title, holder.person_id, holder.name, holder.party,
+       holder.seat_label
 FROM state_offices AS office
 JOIN state_officials AS holder ON holder.office_id = office.id
 WHERE office.state_fips = %(state_fips)s
+  AND holder.terms @> %(on_date)s::date
   AND (
       office.category = 'statewide'
       OR (
@@ -45,22 +57,86 @@ ORDER BY
     holder.name;
 """
 
+# One holder serving today, with their office's facts. A person can hold
+# rows in two offices whose terms follow one another (an attorney general
+# elected governor); only one of them is serving on any day.
+#
+# Each contact field comes from the person's official contact if there is
+# one, then the office's (for whoever holds it), then the holder's own row
+# from Open States: coalesce() returns its first value that is not NULL.
+#
+# The first ARRAY(...) subquery names each district the seat covers on
+# today's map; the scalar subquery picks the end of the term covering today.
+FIND_STATE_OFFICIAL_SQL = """
+SELECT holder.person_id, holder.name, holder.party, holder.seat_label,
+       holder.took_office_on, holder.next_election, holder.next_election_kind,
+       coalesce(for_person.phone, for_office.phone, holder.phone) AS phone,
+       holder.office_address,
+       coalesce(for_person.email, for_office.email, holder.email) AS email,
+       coalesce(for_person.website, for_office.website, holder.website) AS website,
+       coalesce(for_person.contact_form, for_office.contact_form,
+                holder.contact_form) AS contact_form,
+       holder.source_urls AS holder_sources,
+       coalesce(for_person.source_urls, '{}') || coalesce(for_office.source_urls, '{}')
+           AS contact_sources,
+       office.id AS office_id, office.state_fips, office.title, office.category,
+       office.ballot, office.selection, office.term_years,
+       office.source_urls AS office_sources,
+       (
+           SELECT upper(term)
+           FROM unnest(holder.terms) AS term
+           WHERE term @> %(on_date)s::date
+       ) AS term_ends_on,
+       ARRAY(
+           SELECT district.name
+           FROM districts AS district
+           WHERE district.level = 'state'
+             AND district.state_fips = office.state_fips
+             AND district.chamber = office.district_chamber
+             AND district.code = ANY (holder.district_codes)
+             AND district.effective_from <= %(on_date)s
+             AND (district.effective_to IS NULL OR district.effective_to > %(on_date)s)
+           ORDER BY district.code
+       ) AS district_names
+FROM state_officials AS holder
+JOIN state_offices AS office ON office.id = holder.office_id
+LEFT JOIN state_contacts AS for_person
+       ON for_person.office_id = office.id
+      AND for_person.person_id = holder.person_id
+LEFT JOIN state_contacts AS for_office
+       ON for_office.office_id = office.id
+      AND for_office.person_id IS NULL
+WHERE holder.person_id = %(person_id)s
+  AND holder.terms @> %(on_date)s::date
+ORDER BY office.id
+LIMIT 1;
+"""
+
+FIND_ACTION_LINKS_SQL = """
+SELECT label, url
+FROM state_action_links
+WHERE office_id = %(office_id)s
+ORDER BY position;
+"""
+
 
 def find_state_officials(
     conn: psycopg.Connection,
     state_fips: str,
     state_districts: list[dict],
+    on_date: date | None = None,
 ) -> dict | None:
     """Return the state legislators and statewide officials for a point's districts.
 
     None means this state's offices are not loaded yet. Otherwise a dict of
     "legislature" and "statewide" lists, each holder a dict of category,
-    title, name, party and seat_label.
+    title, person_id, name, party and seat_label.
     """
     params = {
         "state_fips": state_fips,
         "chambers": [district["chamber"] for district in state_districts],
         "codes": [district["code"] for district in state_districts],
+        "on_date": on_date or today_in_washington(),
     }
     with conn.cursor(row_factory=dict_row) as cur:
         loaded = cur.execute(STATE_HAS_OFFICES_SQL, params).fetchone()
@@ -72,3 +148,52 @@ def find_state_officials(
         "legislature": [row for row in rows if row["category"] == "legislature"],
         "statewide": [row for row in rows if row["category"] == "statewide"],
     }
+
+
+def find_state_official(
+    conn: psycopg.Connection,
+    person_id: str,
+    on_date: date | None = None,
+) -> dict | None:
+    """Return one state official serving on the day, their office and its links, or None."""
+    params = {"person_id": person_id, "on_date": on_date or today_in_washington()}
+    with conn.cursor(row_factory=dict_row) as cur:
+        official = cur.execute(FIND_STATE_OFFICIAL_SQL, params).fetchone()
+        if official is None:
+            return None
+        links = cur.execute(
+            FIND_ACTION_LINKS_SQL, {"office_id": official["office_id"]}
+        ).fetchall()
+
+    return official | {"actions": links}
+
+
+OPEN_STATES_FILES = "https://github.com/openstates/people/"
+
+
+def source_links(holder_sources: list[str], office_sources: list[str]) -> list[dict]:
+    """Name the sources of an office tile, one link per site, https links only.
+
+    A holder from Open States lists its person file first, then the pages
+    Open States read (Ballotpedia and others); only the person file is kept,
+    since the tile cites official pages. The file is named "Open States";
+    any other source is named by its host without "www.", such as
+    "lrb.ilga.gov", and a second page on the same site is left out.
+    """
+    if holder_sources and holder_sources[0].startswith(OPEN_STATES_FILES):
+        holder_sources = holder_sources[:1]
+
+    links = []
+    labels = set()
+    for url in [*holder_sources, *office_sources]:
+        if not url.startswith("https://"):
+            continue
+        if url.startswith(OPEN_STATES_FILES):
+            label = "Open States"
+        else:
+            label = (urlsplit(url).hostname or url).removeprefix("www.")
+        if label in labels:
+            continue
+        labels.add(label)
+        links.append({"label": label, "url": url})
+    return links

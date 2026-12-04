@@ -2,6 +2,9 @@
 
 from datetime import UTC, date, datetime, timedelta
 
+from psycopg.types.multirange import Multirange
+from psycopg.types.range import Range
+
 from ingest.bills import save as save_bill
 from ingest.members import UPSERT_SQL as UPSERT_MEMBER_SQL
 from ingest.officials import UPSERT_SQL
@@ -70,35 +73,116 @@ def names(officials):
 
 
 def add_state_office(
-    conn, slug, title, category="statewide", district_chamber=None, state_fips="17"
+    conn,
+    slug,
+    title,
+    category="statewide",
+    district_chamber=None,
+    state_fips="17",
+    ballot="party-nominated",
+    selection="contested",
+    term_years=4,
+    source_urls=("https://example.gov/office",),
 ) -> int:
     """Store a made-up state office and return its id."""
     return conn.execute(
         """
         INSERT INTO state_offices
             (state_fips, slug, title, category, seats, district_chamber,
-             partisan, selection, term_years, holders_from, source_urls, source)
-        VALUES (%s, %s, %s, %s, 1, %s, true, 'contested', 4, 'curated',
-                ARRAY['https://example.gov'], 'test')
+             ballot, selection, term_years, holders_from, source_urls, source)
+        VALUES (%s, %s, %s, %s, 1, %s, %s, %s, %s, 'curated', %s, 'test')
         RETURNING id
         """,
-        [state_fips, slug, title, category, district_chamber],
+        [
+            state_fips,
+            slug,
+            title,
+            category,
+            district_chamber,
+            ballot,
+            selection,
+            term_years,
+            list(source_urls),
+        ],
     ).fetchone()[0]
 
 
-def add_state_official(
-    conn, office_id, name, party="Democrat", district_codes=None, seat_label=None
-) -> None:
-    """Store a made-up holder of a state office."""
+# The holder fields a test may set, beyond the name and party.
+STATE_OFFICIAL_FIELDS = (
+    "district_codes",
+    "seat_label",
+    "took_office_on",
+    "terms",
+    "next_election",
+    "next_election_kind",
+    "phone",
+    "office_address",
+    "email",
+    "website",
+    "contact_form",
+    "source_urls",
+)
+
+
+def add_state_official(conn, office_id, name, party="Democrat", **fields) -> str:
+    """Store a made-up holder of a state office and return their person_id.
+
+    terms is a list of (began_on, ends_on) pairs, either None for an open
+    end; left out, the holder is serving with dates unknown. person_id can be
+    given, to seat one person in two offices.
+    """
+    unknown = set(fields) - set(STATE_OFFICIAL_FIELDS) - {"person_id"}
+    assert not unknown, f"no such holder field: {unknown}"
+    terms = fields.pop("terms", None) or [(None, None)]
+    row = dict.fromkeys(STATE_OFFICIAL_FIELDS) | {
+        "source_urls": ["https://example.gov/person"],
+        "person_id": None,
+    }
+    row |= fields | {"office_id": office_id, "name": name, "party": party}
+    row["terms"] = Multirange([Range(began, ends, "[)") for began, ends in terms])
+    return str(
+        conn.execute(
+            """
+            INSERT INTO state_officials
+                (person_id, office_id, district_codes, seat_label, name, party,
+                 took_office_on, terms, next_election, next_election_kind,
+                 phone, office_address, email, website, contact_form,
+                 source, source_urls)
+            VALUES (coalesce(%(person_id)s, gen_random_uuid()), %(office_id)s,
+                    %(district_codes)s, %(seat_label)s, %(name)s, %(party)s,
+                    %(took_office_on)s, %(terms)s, %(next_election)s,
+                    %(next_election_kind)s,
+                    %(phone)s, %(office_address)s, %(email)s, %(website)s,
+                    %(contact_form)s, 'curated', %(source_urls)s)
+            RETURNING person_id
+            """,
+            row,
+        ).fetchone()[0]
+    )
+
+
+def add_state_contact(conn, office_id, person_id=None, **fields) -> None:
+    """Store an official contact for an office's holder, or for one person in it."""
+    row = {"email": None, "phone": None, "website": None, "contact_form": None}
+    row |= fields | {"office_id": office_id, "person_id": person_id}
     conn.execute(
         """
-        INSERT INTO state_officials
-            (person_id, office_id, district_codes, seat_label, name, party,
-             source, source_urls)
-        VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, 'curated',
-                ARRAY['https://example.gov'])
+        INSERT INTO state_contacts
+            (office_id, person_id, email, phone, website, contact_form,
+             source_urls, source)
+        VALUES (%(office_id)s, %(person_id)s, %(email)s, %(phone)s, %(website)s,
+                %(contact_form)s, ARRAY['https://example.gov/contact-page'], 'test')
         """,
-        [office_id, district_codes, seat_label, name, party],
+        row,
+    )
+
+
+def add_action_link(conn, office_id, label, url, position=0) -> None:
+    """Store an official page where a resident can act on a state office."""
+    conn.execute(
+        "INSERT INTO state_action_links (office_id, position, label, url)"
+        " VALUES (%s, %s, %s, %s)",
+        [office_id, position, label, url],
     )
 
 

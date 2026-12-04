@@ -1,13 +1,15 @@
 {% from "_photo.html" import photo %}
 
-{# A state official's row. Their names become buttons in DP-8, when there is
-   an office tile to open; until then a name is plain text. A placeholder
+{# A state official's row. Choosing the name opens their office tile in the
+   member slot, as a member of Congress's name opens theirs. A placeholder
    stands in for the photo until licensed state photos are stored. #}
 {% macro state_official(holder) -%}
 <li class="official">
   {{ photo(holder, "photo-small") }}
   <div>
-    <div class="state-official-name">{{ holder.name }}</div>
+    <button type="button" class="official-name"
+            hx-get="/tiles/state-officials/{{ holder.person_id }}"
+            hx-target="#member-tile" hx-swap="innerHTML show:top">{{ holder.name }}</button>
     <div class="official-role">{{ holder.title }}{% if holder.seat_label %}, {{ holder.seat_label }}{% endif %} ({{ holder.party or "Nonpartisan" }})</div>
   </div>
 </li>

@@ -12,10 +12,12 @@ from helpers import (
     SENATOR_B,
     action,
     add,
+    add_action_link,
     add_bill,
     add_generated,
     add_illinois_state_officials,
     add_members,
+    add_state_contact,
     add_state_office,
     add_state_official,
     add_terms,
@@ -359,13 +361,18 @@ def test_officials_tile_lists_the_state_legislature_then_statewide_officials(
     assert "being added" not in text
 
 
-def test_a_state_officials_name_is_text_not_a_button(client, conn, monkeypatch):
-    add_illinois_state_officials(conn)
+def test_a_state_officials_name_opens_their_office_tile(client, conn, monkeypatch):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
     geocode_to(monkeypatch, CAPITOL)
 
-    text = client.post("/tiles/officials", data=ADDRESS).text
+    text = " ".join(client.post("/tiles/officials", data=ADDRESS).text.split())
 
-    assert '<div class="state-official-name">Frankie Senator</div>' in text
+    assert (
+        '<button type="button" class="official-name"'
+        f' hx-get="/tiles/state-officials/{person_id}"'
+        ' hx-target="#member-tile" hx-swap="innerHTML show:top">Harper Governor</button>'
+    ) in text
 
 
 def test_a_seat_label_follows_the_title(client, conn, monkeypatch):
@@ -1917,3 +1924,301 @@ def test_more_bills_for_a_topic_keep_the_topic(client, conn):
     rows = search_rows(client, "", topic="Health")
 
     assert "q=&amp;topic=Health&amp;offset=20" in rows
+
+
+# The office tile: a state official's tile, opened from the officials tile.
+
+
+def office_tile(client, person_id) -> str:
+    """Return the office tile with its whitespace folded, for exact matches."""
+    response = client.get(f"/tiles/state-officials/{person_id}")
+    assert response.status_code == 200
+    return " ".join(response.text.split())
+
+
+def test_office_tile_shows_who_they_are_and_how_to_reach_them(client, conn):
+    senate = add_state_office(
+        conn, "state-senate", "State Senator", "legislature", "upper"
+    )
+    person_id = add_state_official(
+        conn,
+        senate,
+        "Frankie Senator",
+        district_codes=["048"],
+        took_office_on=date(2021, 2, 6),
+        phone="217-555-0100",
+        email="frankie@example.gov",
+        website="https://example.gov/frankie",
+        contact_form="https://example.gov/frankie/contact",
+        office_address="Capitol Building, Springfield IL",
+    )
+
+    tile = office_tile(client, person_id)
+
+    assert "<html" not in tile
+    assert "<h2>Frankie Senator</h2>" in tile
+    assert "State Senator (Democrat)" in tile
+    assert "State Senate District 48" in tile
+    assert "In office since Feb 6, 2021" in tile
+    assert '<a href="tel:217-555-0100">217-555-0100</a>' in tile
+    assert '<a href="mailto:frankie@example.gov">Email Frankie Senator</a>' in tile
+    assert ">frankie@example.gov<" not in tile
+    assert (
+        f'href="https://example.gov/frankie" rel="noopener" target="_blank">Official website{NEW_TAB}'
+        in tile
+    )
+    assert (
+        f'href="https://example.gov/frankie/contact" rel="noopener" target="_blank">Contact form{NEW_TAB}'
+        in tile
+    )
+    assert "Office: Capitol Building, Springfield IL" in tile
+    assert '<a class="back-to-officials" href="#officials-tile">' in tile
+
+
+def test_office_tile_names_the_state_for_a_statewide_office(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+
+    tile = office_tile(client, person_id)
+
+    assert "Governor (Democrat)" in tile
+    assert "Statewide, Illinois" in tile
+    assert "In office since" not in tile
+
+
+def test_office_tile_never_links_to_something_that_is_not_a_web_address(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(
+        conn,
+        governor,
+        "Harper Governor",
+        website="javascript:alert(1)",
+        contact_form="http://example.gov/form",
+    )
+
+    tile = office_tile(client, person_id)
+
+    assert "javascript:" not in tile
+    assert "http://example.gov/form" not in tile
+
+
+def test_office_tile_says_how_a_partisan_seat_is_filled_and_when_the_term_ends(
+    client, conn
+):
+    governor = add_state_office(conn, "governor", "Governor", term_years=4)
+    person_id = add_state_official(
+        conn,
+        governor,
+        "Harper Governor",
+        terms=[(date(2023, 1, 9), date(2099, 1, 11))],
+    )
+
+    tile = office_tile(client, person_id)
+
+    assert "<h3>When you get a say</h3>" in tile
+    assert "A 4-year term, filled in a partisan election." in tile
+    assert "This term ends Jan 11, 2099." in tile
+    assert "Next election" not in tile
+
+
+def test_office_tile_says_a_nonpartisan_seat_is_filled_without_parties(client, conn):
+    senate = add_state_office(
+        conn,
+        "legislature",
+        "State Senator",
+        "legislature",
+        "upper",
+        ballot="nonpartisan",
+    )
+    person_id = add_state_official(
+        conn, senate, "Ned Senator", party=None, district_codes=["048"]
+    )
+
+    tile = office_tile(client, person_id)
+
+    assert "State Senator (Nonpartisan)" in tile
+    assert "A 4-year term, filled in a nonpartisan election." in tile
+    assert "This term ends" not in tile
+
+
+def test_office_tile_explains_a_retention_vote(client, conn):
+    court = add_state_office(
+        conn,
+        "supreme-court",
+        "Justice of the Supreme Court",
+        "court",
+        ballot="nonpartisan",
+        selection="retention",
+        term_years=10,
+    )
+    person_id = add_state_official(
+        conn,
+        court,
+        "Sam Justice",
+        party=None,
+        next_election=date(2030, 11, 5),
+        next_election_kind="retention",
+    )
+
+    tile = office_tile(client, person_id)
+
+    assert (
+        "A 10-year term. Voters decide in a yes-or-no retention vote"
+        " whether to keep the person in office."
+    ) in tile
+    assert "Next election: Nov 5, 2030, a yes-or-no retention vote." in tile
+
+
+def test_office_tile_gives_a_contested_next_election_plainly(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(
+        conn,
+        governor,
+        "Harper Governor",
+        next_election=date(2030, 11, 5),
+        next_election_kind="contested",
+    )
+
+    tile = office_tile(client, person_id)
+
+    assert "Next election: Nov 5, 2030." in tile
+
+
+def test_office_tile_has_no_office_description_until_one_is_reviewed(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+
+    tile = office_tile(client, person_id)
+
+    assert "What this office does" not in tile
+    assert "How this reaches you" not in tile
+
+
+def test_office_tile_lists_its_sources_once_each_in_new_tabs(client, conn):
+    governor = add_state_office(
+        conn, "governor", "Governor", source_urls=["https://lrb.ilga.gov/con5.htm"]
+    )
+    person_id = add_state_official(
+        conn,
+        governor,
+        "Harper Governor",
+        source_urls=["https://github.com/openstates/people/blob/abc/x.yml"],
+    )
+
+    tile = office_tile(client, person_id)
+
+    assert "Sources:" in tile
+    assert (
+        '<a href="https://github.com/openstates/people/blob/abc/x.yml"'
+        f' rel="noopener" target="_blank">Open States{NEW_TAB}</a>'
+    ) in tile
+    assert (
+        '<a href="https://lrb.ilga.gov/con5.htm"'
+        f' rel="noopener" target="_blank">lrb.ilga.gov{NEW_TAB}</a>'
+    ) in tile
+
+
+def test_office_tile_lists_the_offices_actions_under_how_you_can_do_politics(
+    client, conn
+):
+    secretary = add_state_office(conn, "secretary-of-state", "Secretary of State")
+    person_id = add_state_official(conn, secretary, "Pat Secretary")
+    add_action_link(conn, secretary, "Renew a license", "https://example.gov/2", 1)
+    add_action_link(conn, secretary, "Register to vote", "https://example.gov/1", 0)
+
+    tile = office_tile(client, person_id)
+
+    say = tile.index("<h3>When you get a say</h3>")
+    actions = tile.index("<h3>How you can Do Politics</h3>")
+    first = tile.index(
+        '<a href="https://example.gov/1" rel="noopener" target="_blank">'
+        f"Register to vote{NEW_TAB}</a>"
+    )
+    second = tile.index(f"Renew a license{NEW_TAB}</a>")
+    sources = tile.index("Sources:")
+    assert say < actions < first < second < sources
+
+
+def test_office_tile_leaves_out_how_you_can_do_politics_without_actions(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+
+    tile = office_tile(client, person_id)
+
+    assert "How you can Do Politics" not in tile
+
+
+def test_office_tile_empties_the_bill_slot(client, conn):
+    treasurer = add_state_office(conn, "treasurer", "Treasurer")
+    person_id = add_state_official(conn, treasurer, "Quinn Treasurer")
+    add_action_link(
+        conn, treasurer, "Search for unclaimed money", "https://example.gov/cash"
+    )
+
+    tile = office_tile(client, person_id)
+
+    assert CLEARS_BILL in tile
+
+
+def test_office_tile_shows_a_name_as_text_and_never_as_html(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "<b>Harper</b>")
+
+    tile = office_tile(client, person_id)
+
+    assert "&lt;b&gt;Harper&lt;/b&gt;" in tile
+    assert "<b>Harper</b>" not in tile
+
+
+def test_office_tile_for_nobody_says_so(client, conn):
+    response = client.get("/tiles/state-officials/00000000-0000-4000-8000-000000000000")
+
+    assert response.status_code == 404
+    assert "Nobody holding a state office has that ID." in response.text
+
+
+def test_office_tile_refuses_an_id_that_is_not_a_uuid(client):
+    response = client.get("/tiles/state-officials/not-an-id")
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("ballot", "words"),
+    [
+        ("party-nominated", "filled in a partisan election."),
+        (
+            "top-two",
+            (
+                "filled in a top-two election: every candidate runs in one primary,"
+                " and the top two face off."
+            ),
+        ),
+        (
+            "top-four",
+            "filled in a top-four primary, then a ranked-choice general election.",
+        ),
+        ("nonpartisan", "filled in a nonpartisan election."),
+    ],
+)
+def test_office_tile_says_how_each_kind_of_ballot_fills_the_seat(
+    client, conn, ballot, words
+):
+    governor = add_state_office(conn, "governor", "Governor", ballot=ballot)
+    person_id = add_state_official(conn, governor, "Harper Governor")
+
+    tile = office_tile(client, person_id)
+
+    assert f"A 4-year term, {words}" in tile
+
+
+def test_office_tile_cites_an_official_contacts_source(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+    add_state_contact(conn, governor, contact_form="https://example.gov/contact")
+
+    tile = office_tile(client, person_id)
+
+    assert 'href="https://example.gov/contact" rel="noopener"' in tile
+    assert "Sources:" in tile
+    assert ">example.gov<" in tile

@@ -204,7 +204,6 @@ body {
   #bill-tile {
     height: clamp(20rem, 70vh, 52rem);
   }
-
   #officials-tile,
   #member-tile,
   #bill-tile {
@@ -360,8 +359,24 @@ a:focus-visible {
   margin: 1rem 0 0;
 }
 
-.state-official-name {
-  font-weight: 600;
+/* The office tile: when voters get a say, and where its facts came from. */
+.say {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.say li + li {
+  margin-top: 0.25rem;
+}
+
+.sources {
+  margin: 1.25rem 0 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.sources a {
+  color: inherit;
 }
 
 .officials li {
