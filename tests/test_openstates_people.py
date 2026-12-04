@@ -281,6 +281,16 @@ def test_minnesota_calls_its_democratic_party_democratic_farmer_labor():
     assert openstates_people.party_on(dfl, TODAY, "27") == "Democratic-Farmer-Labor"
 
 
+def test_north_dakota_calls_its_democratic_party_democratic_npl():
+    democratic = Person(
+        id=f"ocd-person/{SENATOR_ID}", name="Sam", party=[Party(name="Democratic")]
+    )
+
+    assert openstates_people.party_on(democratic, TODAY, "38") == "Democratic-NPL"
+    # Only North Dakota and Minnesota: elsewhere it is still "Democrat".
+    assert openstates_people.party_on(democratic, TODAY, "17") == "Democrat"
+
+
 def test_contacts_prefer_the_capitol_office_and_keep_only_web_links():
     sam = Person(
         id=f"ocd-person/{SENATOR_ID}",
