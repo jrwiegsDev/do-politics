@@ -68,8 +68,12 @@ PARTY_NAMES = {"Democratic": "Democrat"}
 # A state's own name for a party, by state and the name Open States writes,
 # checked before PARTY_NAMES. Minnesota's Democratic party is the
 # Democratic-Farmer-Labor party: Open States writes its legislators that way
-# but some of its statewide officials as "Democratic".
-STATE_PARTY_NAMES = {(FIPS_BY_POSTAL["MN"], "Democratic"): "Democratic-Farmer-Labor"}
+# but some of its statewide officials as "Democratic". North Dakota's is the
+# Democratic-Nonpartisan League, written "Democratic-NPL".
+STATE_PARTY_NAMES = {
+    (FIPS_BY_POSTAL["MN"], "Democratic"): "Democratic-Farmer-Labor",
+    (FIPS_BY_POSTAL["ND"], "Democratic"): "Democratic-NPL",
+}
 # Only links a browser treats as web pages; anything else (javascript:) is
 # dropped, since these are shown as links on the site.
 WEB_LINK = re.compile(r"^https?://\S+$")
