@@ -415,6 +415,19 @@ def test_an_office_stores_how_its_seat_is_filled(committing_conn):
     assert ballots == [("comptroller", "party-nominated"), ("treasurer", "top-two")]
 
 
+def test_a_majority_top_two_office_loads(committing_conn):
+    # Louisiana's open primary: a majority wins outright, else a runoff.
+    file = illinois(
+        offices=(TREASURER.replace("top-two", "majority-top-two"),), holders=()
+    )
+
+    failed = curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA)
+
+    assert not failed
+    ballots = rows(committing_conn, "SELECT slug, ballot FROM state_offices")
+    assert ballots == [("treasurer", "majority-top-two")]
+
+
 def test_a_holder_stores_when_they_took_office_and_each_term(committing_conn):
     curated_offices.load(committing_conn, {"il.yaml": ILLINOIS.encode()}, SHA)
 

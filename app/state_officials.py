@@ -24,8 +24,8 @@ SELECT EXISTS (
 # in the state. An office with nobody serving today has no rows to join, so
 # it is left out: that is a gap in our data, not a vacancy.
 FIND_STATE_OFFICIALS_SQL = """
-SELECT office.category, office.title, holder.person_id, holder.name, holder.party,
-       holder.seat_label
+SELECT office.category, office.title, office.ballot, holder.person_id, holder.name,
+       holder.party, holder.seat_label
 FROM state_offices AS office
 JOIN state_officials AS holder ON holder.office_id = office.id
 WHERE office.state_fips = %(state_fips)s
@@ -130,7 +130,7 @@ def find_state_officials(
 
     None means this state's offices are not loaded yet. Otherwise a dict of
     "legislature" and "statewide" lists, each holder a dict of category,
-    title, person_id, name, party and seat_label.
+    title, ballot, person_id, name, party and seat_label.
     """
     params = {
         "state_fips": state_fips,

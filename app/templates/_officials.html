@@ -1,4 +1,5 @@
 {% from "_photo.html" import photo %}
+{% from "_party.html" import party_label %}
 
 {# A state official's row. Choosing the name opens their office tile in the
    member slot, as a member of Congress's name opens theirs. A placeholder
@@ -10,7 +11,7 @@
     <button type="button" class="official-name"
             hx-get="/tiles/state-officials/{{ holder.person_id }}"
             hx-target="#member-tile" hx-swap="innerHTML show:top">{{ holder.name }}</button>
-    <div class="official-role">{{ holder.title }}{% if holder.seat_label %}, {{ holder.seat_label }}{% endif %} ({{ holder.party or "Nonpartisan" }})</div>
+    <div class="official-role">{{ holder.title }}{% if holder.seat_label %}, {{ holder.seat_label }}{% endif %}{{ party_label(holder) }}</div>
   </div>
 </li>
 {%- endmacro %}

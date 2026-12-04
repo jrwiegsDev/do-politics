@@ -389,14 +389,32 @@ def test_a_seat_label_follows_the_title(client, conn, monkeypatch):
     assert "State Representative, Subdistrict A (Democrat)" in text
 
 
-def test_a_holder_with_no_party_is_shown_as_nonpartisan(client, conn, monkeypatch):
+def test_a_holder_of_a_nonpartisan_office_is_shown_as_nonpartisan(
+    client, conn, monkeypatch
+):
+    court = add_state_office(
+        conn, "supreme-court", "Justice of the Supreme Court", ballot="nonpartisan"
+    )
+    add_state_official(conn, court, "Sam Justice", party=None)
+    geocode_to(monkeypatch, CAPITOL)
+
+    text = client.post("/tiles/officials", data=ADDRESS).text
+
+    assert "Justice of the Supreme Court (Nonpartisan)" in text
+
+
+def test_a_partisan_office_holder_with_no_party_shows_no_party(
+    client, conn, monkeypatch
+):
+    # A curated holder whose official page names no party: not "Nonpartisan".
     governor = add_state_office(conn, "governor", "Governor")
     add_state_official(conn, governor, "Harper Governor", party=None)
     geocode_to(monkeypatch, CAPITOL)
 
     text = client.post("/tiles/officials", data=ADDRESS).text
 
-    assert "Governor (Nonpartisan)" in text
+    assert '<div class="official-role">Governor</div>' in text
+    assert "Nonpartisan" not in text
 
 
 def test_a_state_not_loaded_yet_says_its_officials_are_being_added(
@@ -2041,6 +2059,16 @@ def test_office_tile_says_a_nonpartisan_seat_is_filled_without_parties(client, c
     assert "This term ends" not in tile
 
 
+def test_office_tile_shows_no_party_for_a_partisan_holder_with_none(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor", party=None)
+
+    tile = office_tile(client, person_id)
+
+    assert '<p class="official-role">Governor</p>' in tile
+    assert "Nonpartisan" not in tile
+
+
 def test_office_tile_explains_a_retention_vote(client, conn):
     court = add_state_office(
         conn,
@@ -2197,6 +2225,13 @@ def test_office_tile_refuses_an_id_that_is_not_a_uuid(client):
         (
             "top-four",
             "filled in a top-four primary, then a ranked-choice general election.",
+        ),
+        (
+            "majority-top-two",
+            (
+                "filled in an open primary: a majority wins outright, otherwise"
+                " the top two meet in a runoff."
+            ),
         ),
         ("nonpartisan", "filled in a nonpartisan election."),
     ],

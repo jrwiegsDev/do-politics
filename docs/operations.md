@@ -378,6 +378,8 @@ The Open States step places each legislator on the state senate and house maps i
 
 Loading the same map again updates its rows in place (an upsert on level, chamber, GEOID and start date) rather than adding new ones.
 
+When the Census keeps refusing one file of the newest release but serves the release before it, and that chamber's map did not change between them, load the older release with `--vintage 2025`: it takes effect from the same first date, so loading the newest file later replaces its rows. Missouri's house is loaded this way (the Census still refused `tl_2026_29_sldl.zip` on 2026-12-04 while serving every other file). Once that file serves again, check it with `--state 29 --chamber lower --compare 2025 2026`, then load it.
+
 ### When the state offices job fails on a state file
 
 The job shows **Failed run**, and its **Logs** have a line such as:
