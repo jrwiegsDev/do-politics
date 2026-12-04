@@ -1,12 +1,15 @@
-"""Tests for finding a point's state legislators and statewide officials."""
+"""Tests for finding a point's state officials, and one official for the office tile."""
 
 from datetime import date
+from unittest.mock import ANY
+from uuid import uuid4
 
 from helpers import (
     REP_13,
     SENATOR_A,
     SENATOR_B,
     add,
+    add_action_link,
     add_illinois_state_officials,
     add_state_office,
     add_state_official,
@@ -14,7 +17,7 @@ from helpers import (
 )
 
 from app.lookup import lookup
-from app.state_officials import find_state_officials
+from app.state_officials import find_state_official, find_state_officials, source_links
 
 CAPITOL_DISTRICTS = [
     {"chamber": "upper", "code": "048", "name": "State Senate District 48"},
@@ -52,6 +55,7 @@ def test_the_legislators_for_the_points_districts_are_found(conn):
     assert found is not None
     assert names(found["legislature"]) == ["Frankie Senator", "Gale Rep"]
     assert found["legislature"][0] == {
+        "person_id": ANY,  # the Open States or curated id
         "category": "legislature",
         "title": "State Senator",
         "name": "Frankie Senator",
@@ -211,3 +215,175 @@ def test_lookup_gives_none_for_a_state_not_loaded_yet(conn):
 
     assert result is not None
     assert result["state_officials"] is None
+
+
+def test_each_official_found_carries_their_person_id(conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+
+    found = loaded_officials(conn)
+
+    assert str(found["statewide"][0]["person_id"]) == person_id
+
+
+ON_DATE = date(2026, 12, 4)
+
+
+def test_one_official_has_their_office_district_and_contacts(conn):
+    senate = add_state_office(
+        conn,
+        "state-senate",
+        "State Senator",
+        "legislature",
+        "upper",
+        source_urls=["https://example.gov/constitution"],
+    )
+    person_id = add_state_official(
+        conn,
+        senate,
+        "Frankie Senator",
+        district_codes=["048"],
+        started_on=date(2021, 2, 6),
+        phone="217-555-0100",
+        email="frankie@example.gov",
+        website="https://example.gov/frankie",
+        office_address="Capitol Building, Springfield IL",
+        source_urls=["https://example.gov/frankie.yml"],
+    )
+
+    found = find_state_official(conn, person_id, on_date=ON_DATE)
+
+    assert found is not None
+    assert found["name"] == "Frankie Senator"
+    assert found["title"] == "State Senator"
+    assert found["category"] == "legislature"
+    assert found["state_fips"] == "17"
+    assert found["district_names"] == ["State Senate District 48"]
+    assert found["started_on"] == date(2021, 2, 6)
+    assert found["phone"] == "217-555-0100"
+    assert found["email"] == "frankie@example.gov"
+    assert found["office_sources"] == ["https://example.gov/constitution"]
+    assert found["holder_sources"] == ["https://example.gov/frankie.yml"]
+    assert (found["partisan"], found["selection"], found["term_years"]) == (
+        True,
+        "contested",
+        4,
+    )
+
+
+def test_a_seat_over_several_districts_names_each_of_them(conn):
+    house = legislature_office(conn, "lower")
+    person_id = add_state_official(
+        conn, house, "Kai Rep", district_codes=["096", "095"]
+    )
+
+    found = find_state_official(conn, person_id, on_date=ON_DATE)
+
+    assert found is not None
+    assert found["district_names"] == [
+        "State House District 95",
+        "State House District 96",
+    ]
+
+
+def test_a_statewide_official_has_no_district(conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+
+    found = find_state_official(conn, person_id, on_date=ON_DATE)
+
+    assert found is not None
+    assert found["district_names"] == []
+
+
+def test_an_unknown_person_is_not_found(conn):
+    assert find_state_official(conn, str(uuid4()), on_date=ON_DATE) is None
+
+
+def test_the_offices_action_links_come_in_their_order(conn):
+    treasurer = add_state_office(conn, "treasurer", "Treasurer")
+    person_id = add_state_official(conn, treasurer, "Quinn Treasurer")
+    add_action_link(conn, treasurer, "Second", "https://example.gov/2", position=1)
+    add_action_link(conn, treasurer, "First", "https://example.gov/1", position=0)
+
+    found = find_state_official(conn, person_id, on_date=ON_DATE)
+
+    assert found is not None
+    assert found["actions"] == [
+        {"label": "First", "url": "https://example.gov/1"},
+        {"label": "Second", "url": "https://example.gov/2"},
+    ]
+
+
+def test_an_office_with_no_action_links_has_an_empty_list(conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+
+    found = find_state_official(conn, person_id, on_date=ON_DATE)
+
+    assert found is not None
+    assert found["actions"] == []
+
+
+OPEN_STATES_FILE = (
+    "https://github.com/openstates/people/blob/abc/data/il/executive/x.yml"
+)
+
+
+def test_an_open_states_holder_cites_only_its_person_file():
+    # Open States lists the pages it read after the file; they are not ours.
+    links = source_links(
+        [
+            OPEN_STATES_FILE,
+            "https://ballotpedia.org/Kwame_Raoul",
+            "https://www.naag.org/attorneys-general/",
+        ],
+        ["https://lrb.ilga.gov/Commission/lrb/con5.htm"],
+    )
+
+    assert links == [
+        {"label": "Open States", "url": OPEN_STATES_FILE},
+        {
+            "label": "lrb.ilga.gov",
+            "url": "https://lrb.ilga.gov/Commission/lrb/con5.htm",
+        },
+    ]
+
+
+def test_a_curated_holder_keeps_every_source():
+    links = source_links(
+        ["https://www.ilsos.gov/about", "https://www.elections.il.gov/officers"],
+        ["https://lrb.ilga.gov/Commission/lrb/con5.htm"],
+    )
+
+    assert [link["label"] for link in links] == [
+        "ilsos.gov",
+        "elections.il.gov",
+        "lrb.ilga.gov",
+    ]
+
+
+def test_each_site_is_listed_once():
+    links = source_links(
+        ["https://www.illinoisattorneygeneral.gov/about"],
+        [
+            "https://lrb.ilga.gov/Commission/lrb/con4.htm",
+            "https://lrb.ilga.gov/Commission/lrb/con5.htm",
+            "https://www.illinoisattorneygeneral.gov/",
+        ],
+    )
+
+    assert links == [
+        {
+            "label": "illinoisattorneygeneral.gov",
+            "url": "https://www.illinoisattorneygeneral.gov/about",
+        },
+        {
+            "label": "lrb.ilga.gov",
+            "url": "https://lrb.ilga.gov/Commission/lrb/con4.htm",
+        },
+    ]
+
+
+def test_a_source_that_is_not_a_web_address_is_left_out():
+    assert source_links(["javascript:alert(1)"], ["http://example.gov/a"]) == []

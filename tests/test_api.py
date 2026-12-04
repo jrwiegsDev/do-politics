@@ -2,6 +2,7 @@
 
 from datetime import date
 from typing import Any, cast
+from unittest.mock import ANY
 
 import pytest
 from fastapi.testclient import TestClient
@@ -119,6 +120,7 @@ def test_lookup_also_returns_the_state_officials(client, conn, monkeypatch):
     legislature = body["state_officials"]["legislature"]
     assert [o["name"] for o in legislature] == ["Frankie Senator", "Gale Rep"]
     assert legislature[0] == {
+        "person_id": ANY,  # the Open States or curated id
         "category": "legislature",
         "title": "State Senator",
         "name": "Frankie Senator",

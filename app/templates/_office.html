@@ -1,0 +1,63 @@
+{% from "_photo.html" import photo %}
+{# A state official's tile, in the member slot. A state office has no votes
+   on record here, so instead of votes the tile says when voters get a say.
+   "What this office does" and "How this reaches you" join it once their
+   copy has been written and reviewed. A placeholder stands in for the photo
+   until licensed state photos are stored. #}
+<a class="back-to-officials" href="#officials-tile">Back to elected officials</a>
+<div class="member-header">
+  {{ photo(official, "photo-large") }}
+  <div class="member-info">
+    <h2>{{ official.name }}</h2>
+    <p class="official-role">{{ official.title }}{% if official.seat_label %}, {{ official.seat_label }}{% endif %} ({{ official.party or "Nonpartisan" }})</p>
+    <p class="official-role">{% if official.district_names %}{{ official.district_names | join(" · ") }}{% else %}Statewide, {{ state_name }}{% endif %}</p>
+    {% if official.started_on %}
+    <p class="service">In office since {{ official.started_on | long_date }}</p>
+    {% endif %}
+    {# Only a web address is ever made into a link. #}
+    <ul class="contact contact-links">
+      {% if official.phone %}
+      <li>Phone: <a href="tel:{{ official.phone }}">{{ official.phone }}</a></li>
+      {% endif %}
+      {% if official.email %}
+      <li>Email: <a href="mailto:{{ official.email }}">{{ official.email }}</a></li>
+      {% endif %}
+      {% if official.website and official.website.startswith("https://") %}
+      <li><a href="{{ official.website }}" rel="noopener" target="_blank">Official website<span class="visually-hidden"> (opens in a new tab)</span></a></li>
+      {% endif %}
+      {% if official.contact_form and official.contact_form.startswith("https://") %}
+      <li><a href="{{ official.contact_form }}" rel="noopener" target="_blank">Contact form<span class="visually-hidden"> (opens in a new tab)</span></a></li>
+      {% endif %}
+    </ul>
+    {% if official.office_address %}
+    <p class="contact-office">Office: {{ official.office_address }}</p>
+    {% endif %}
+  </div>
+</div>
+
+{# Only what a source states: the office's term and ballot, the end of this
+   term when the source gives it, and the next election when a source names
+   it. Nothing here is worked out from a formula, since staggered seats
+   would make a guess wrong. #}
+<h3>When you get a say</h3>
+<ul class="say">
+  {% if official.selection == "retention" %}
+  <li>A {{ official.term_years }}-year term. Voters decide in a yes-or-no retention vote whether to keep the person in office.</li>
+  {% else %}
+  <li>A {{ official.term_years }}-year term, filled in a {{ "partisan" if official.partisan else "nonpartisan" }} election.</li>
+  {% endif %}
+  {% if official.term_ends_on %}
+  <li>This term ends {{ official.term_ends_on | long_date }}.</li>
+  {% endif %}
+  {% if official.next_election %}
+  <li>Next election: {{ official.next_election | long_date }}{% if official.next_election_kind == "retention" %}, a yes-or-no retention vote{% endif %}.</li>
+  {% endif %}
+</ul>
+
+{% if sources %}
+<p class="sources">Sources:
+  {% for source in sources %}<a href="{{ source.url }}" rel="noopener" target="_blank">{{ source.label }}<span class="visually-hidden"> (opens in a new tab)</span></a>{% if not loop.last %} · {% endif %}{% endfor %}
+</p>
+{% endif %}
+
+{% include "_actions.html" %}

@@ -70,7 +70,16 @@ def names(officials):
 
 
 def add_state_office(
-    conn, slug, title, category="statewide", district_chamber=None, state_fips="17"
+    conn,
+    slug,
+    title,
+    category="statewide",
+    district_chamber=None,
+    state_fips="17",
+    partisan=True,
+    selection="contested",
+    term_years=4,
+    source_urls=("https://example.gov/office",),
 ) -> int:
     """Store a made-up state office and return its id."""
     return conn.execute(
@@ -78,27 +87,74 @@ def add_state_office(
         INSERT INTO state_offices
             (state_fips, slug, title, category, seats, district_chamber,
              partisan, selection, term_years, holders_from, source_urls, source)
-        VALUES (%s, %s, %s, %s, 1, %s, true, 'contested', 4, 'curated',
-                ARRAY['https://example.gov'], 'test')
+        VALUES (%s, %s, %s, %s, 1, %s, %s, %s, %s, 'curated', %s, 'test')
         RETURNING id
         """,
-        [state_fips, slug, title, category, district_chamber],
+        [
+            state_fips,
+            slug,
+            title,
+            category,
+            district_chamber,
+            partisan,
+            selection,
+            term_years,
+            list(source_urls),
+        ],
     ).fetchone()[0]
 
 
-def add_state_official(
-    conn, office_id, name, party="Democrat", district_codes=None, seat_label=None
-) -> None:
-    """Store a made-up holder of a state office."""
+# The holder fields a test may set, beyond the name and party.
+STATE_OFFICIAL_FIELDS = (
+    "district_codes",
+    "seat_label",
+    "started_on",
+    "term_ends_on",
+    "next_election",
+    "next_election_kind",
+    "phone",
+    "office_address",
+    "email",
+    "website",
+    "contact_form",
+    "source_urls",
+)
+
+
+def add_state_official(conn, office_id, name, party="Democrat", **fields) -> str:
+    """Store a made-up holder of a state office and return their person_id."""
+    unknown = set(fields) - set(STATE_OFFICIAL_FIELDS)
+    assert not unknown, f"no such holder field: {unknown}"
+    row = dict.fromkeys(STATE_OFFICIAL_FIELDS) | {
+        "source_urls": ["https://example.gov/person"]
+    }
+    row |= fields | {"office_id": office_id, "name": name, "party": party}
+    return str(
+        conn.execute(
+            """
+            INSERT INTO state_officials
+                (person_id, office_id, district_codes, seat_label, name, party,
+                 started_on, term_ends_on, next_election, next_election_kind,
+                 phone, office_address, email, website, contact_form,
+                 source, source_urls)
+            VALUES (gen_random_uuid(), %(office_id)s, %(district_codes)s,
+                    %(seat_label)s, %(name)s, %(party)s, %(started_on)s,
+                    %(term_ends_on)s, %(next_election)s, %(next_election_kind)s,
+                    %(phone)s, %(office_address)s, %(email)s, %(website)s,
+                    %(contact_form)s, 'curated', %(source_urls)s)
+            RETURNING person_id
+            """,
+            row,
+        ).fetchone()[0]
+    )
+
+
+def add_action_link(conn, office_id, label, url, position=0) -> None:
+    """Store an official page where a resident can act on a state office."""
     conn.execute(
-        """
-        INSERT INTO state_officials
-            (person_id, office_id, district_codes, seat_label, name, party,
-             source, source_urls)
-        VALUES (gen_random_uuid(), %s, %s, %s, %s, %s, 'curated',
-                ARRAY['https://example.gov'])
-        """,
-        [office_id, district_codes, seat_label, name, party],
+        "INSERT INTO state_action_links (office_id, position, label, url)"
+        " VALUES (%s, %s, %s, %s)",
+        [office_id, position, label, url],
     )
 
 

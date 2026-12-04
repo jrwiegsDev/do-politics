@@ -4,6 +4,7 @@ from collections import Counter
 from datetime import date, datetime
 from pathlib import Path as FilePath
 from typing import Annotated
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Form, Path, Query, Request
@@ -33,6 +34,7 @@ from app.pay import (
 )
 from app.search import MAX_LENGTH, read_search
 from app.service import service_lines
+from app.state_officials import find_state_official, source_links
 from app.usage import count_bill_view, count_lookup, count_search
 from app.votes import find_attendance, find_policy_areas, find_recent_votes
 from ingest.congress import bill_label, ordinal, today_in_washington
@@ -340,6 +342,26 @@ def member_tile(request: Request, conn: Conn, bioguide_id: BioguideId) -> HTMLRe
         "pay_source_url": PAY_SOURCE_URL,
     }
     return templates.TemplateResponse(request, "_member.html", context)
+
+
+@router.get("/tiles/state-officials/{person_id}")
+def office_tile(request: Request, conn: Conn, person_id: UUID) -> HTMLResponse:
+    """Return a state official's office tile, and their office's action links.
+
+    The id is the person's id in Open States or state-officeholders, both
+    public, so it can be part of the address. The links go out of band into
+    the bill slot (empty when the office has none).
+    """
+    official = find_state_official(conn, str(person_id))
+    if official is None:
+        return message(request, "Nobody holding a state office has that ID.", 404)
+
+    context = {
+        "official": official,
+        "state_name": NAME_BY_FIPS[official["state_fips"]],
+        "sources": source_links(official["holder_sources"], official["office_sources"]),
+    }
+    return templates.TemplateResponse(request, "_office.html", context)
 
 
 @router.get("/tiles/members/{bioguide_id}/votes")
