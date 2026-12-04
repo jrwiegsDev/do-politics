@@ -1,13 +1,20 @@
 """Browser tests: the page on a phone-sized screen, and the wide layout kept.
 
 Below the 50rem breakpoint (800px) the tiles stack, each as tall as what it
-holds, and the page itself scrolls. Above it the officials and member tiles
-share a row, each scrolls inside itself, and the member's details stay
-pinned. These tests check both sides of the breakpoint.
+holds, and the page itself scrolls; opening a member scrolls to their tile.
+Above it a long officials tile scrolls inside itself, the officials and
+member tiles share a row, each scrolls inside itself, and the member's
+details stay pinned. These tests check both sides of the breakpoint.
 """
 
 import pytest
-from helpers import REP_13, add_vote
+from helpers import (
+    REP_13,
+    add_illinois_state_officials,
+    add_state_office,
+    add_state_official,
+    add_vote,
+)
 from playwright.sync_api import Page, ViewportSize, expect
 
 pytestmark = pytest.mark.usefixtures("illinois_officials", "census_finds_the_capitol")
@@ -126,6 +133,94 @@ def test_on_a_phone_a_long_list_scrolls_inside_its_own_box(page: Page, list_sele
     assert box["content"] > box["height"]
     # The page grows by at most the box, however many rows it holds.
     assert page_height_after - page_height_before <= 0.7 * box["screen"] + 1
+
+
+def look_up_the_capitol(page: Page, size: ViewportSize) -> None:
+    """Look up the Capitol at the given screen size, opening nobody."""
+    page.set_viewport_size(size)
+    page.goto("/")
+    page.get_by_label("Street address").fill("401 S 2nd St")
+    page.get_by_label("City").fill("Springfield")
+    page.get_by_label("State").fill("IL")
+    page.get_by_label("ZIP code").fill("62701")
+    page.get_by_role("button", name="Find my officials").click()
+    expect(page.locator("#officials-tile")).to_contain_text("Casey Rep")
+
+
+def add_statewide_officials(conn, count: int) -> None:
+    """Store Illinois's made-up legislators and governor, then more statewide."""
+    add_illinois_state_officials(conn)
+    for number in range(count):
+        office = add_state_office(conn, f"office-{number}", f"Office {number}")
+        add_state_official(conn, office, f"Holder {number}")
+    conn.commit()
+
+
+def test_on_a_phone_opening_a_member_scrolls_to_their_tile(page: Page):
+    look_up_the_capitol(page, PHONE)
+    member = page.locator("#member-tile")
+
+    page.get_by_role("button", name="Casey Rep").click()
+
+    expect(member.get_by_role("heading", name="Votes")).to_be_visible()
+    box = member.bounding_box()
+    assert box is not None
+    # show:top puts the tile's top at the top of the screen.
+    assert abs(box["y"]) < 5
+
+
+def test_on_a_phone_the_member_tile_links_back_up_to_the_officials(page: Page):
+    open_a_member(page, PHONE)
+    officials = page.locator("#officials-tile")
+    expect(officials.get_by_role("button", name="Casey Rep")).not_to_be_in_viewport()
+
+    page.get_by_role("link", name="Back to elected officials").click()
+
+    box = officials.bounding_box()
+    assert box is not None
+    assert abs(box["y"]) < 5
+    # The member stays open, so the reader can come back to them.
+    expect(page.locator("#member-tile")).to_contain_text("Casey Rep")
+
+
+def test_on_a_wide_screen_the_link_back_to_the_officials_is_hidden(page: Page):
+    # The officials sit beside the member tile there.
+    open_a_member(page, WIDE)
+
+    expect(page.get_by_role("link", name="Back to elected officials")).to_be_hidden()
+
+
+def test_on_a_wide_screen_a_long_officials_tile_scrolls_before_a_member_opens(
+    page: Page, committing_conn
+):
+    add_statewide_officials(committing_conn, 12)
+    look_up_the_capitol(page, WIDE)
+
+    box = page.locator("#officials-tile").evaluate(
+        """tile => ({
+            height: tile.getBoundingClientRect().height,
+            content: tile.scrollHeight,
+            visible: tile.clientHeight,
+            screen: window.innerHeight,
+        })"""
+    )
+
+    assert box["height"] <= 0.62 * box["screen"] + 1
+    assert box["content"] > box["visible"]
+
+
+def test_on_a_wide_screen_a_short_officials_tile_keeps_its_own_height(page: Page):
+    # A state with no offices loaded: Congress and one line, no empty space.
+    look_up_the_capitol(page, WIDE)
+
+    box = page.locator("#officials-tile").evaluate(
+        "tile => ({content: tile.scrollHeight, visible: tile.clientHeight})"
+    )
+
+    assert box["content"] == box["visible"]
+    expect(page.locator("#officials-tile")).to_contain_text(
+        "State officials for Illinois are being added."
+    )
 
 
 def test_on_a_wide_screen_the_votes_list_does_not_scroll_inside_the_tile(page: Page):

@@ -1,4 +1,10 @@
 {% from "_photo.html" import photo %}
+{# On a phone, choosing a name scrolls the page down to this tile, and the
+   list of officials is out of sight above it. This link takes the reader
+   back up to choose someone else: a plain link to the tile's id, so the
+   browser does the scrolling with no script. On a wide screen the officials
+   sit beside this tile, so the stylesheet hides it. #}
+<a class="back-to-officials" href="#officials-tile">Back to elected officials</a>
 {# Pinned to the top of the tile while the votes scroll beneath: who this is,
    how to reach them, their attendance and pay, and the vote search. So it is
    always clear whose votes these are, and a search is always in reach. #}
@@ -58,7 +64,7 @@
                 <button type="button" class="tip-trigger" aria-describedby="salary-{{ key }}">
                   {{- row.per_day | dollars }} per day voted</button>
                 <span class="tip-text" id="salary-{{ key }}">Salary:
-                  <a href="{{ pay_source_url }}" rel="noopener">{{ salary | dollars }}/year</a></span>
+                  <a href="{{ pay_source_url }}" rel="noopener" target="_blank">{{ salary | dollars }}/year<span class="visually-hidden"> (opens in a new tab)</span></a></span>
               </span>
             </p>
             {% endif %}
@@ -75,10 +81,10 @@
         <li>Phone: <a href="tel:{{ official.phone }}">{{ official.phone }}</a></li>
         {% endif %}
         {% if official.website and official.website.startswith("https://") %}
-        <li><a href="{{ official.website }}" rel="noopener">Official website</a></li>
+        <li><a href="{{ official.website }}" rel="noopener" target="_blank">Official website<span class="visually-hidden"> (opens in a new tab)</span></a></li>
         {% endif %}
         {% if official.contact_form and official.contact_form.startswith("https://") %}
-        <li><a href="{{ official.contact_form }}" rel="noopener">Contact form</a></li>
+        <li><a href="{{ official.contact_form }}" rel="noopener" target="_blank">Contact form<span class="visually-hidden"> (opens in a new tab)</span></a></li>
         {% endif %}
       </ul>
       {% if official.office_address %}

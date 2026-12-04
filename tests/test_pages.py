@@ -14,7 +14,10 @@ from helpers import (
     add,
     add_bill,
     add_generated,
+    add_illinois_state_officials,
     add_members,
+    add_state_office,
+    add_state_official,
     add_terms,
     add_titles,
     add_vote,
@@ -114,6 +117,7 @@ def test_privacy_policy_says_where_the_address_goes_and_what_is_kept(client):
 
     assert "<h2>Privacy Policy</h2>" in page
     assert "Census Bureau's Geocoder" in page
+    assert "your congressional and state legislative districts" in page
     assert "We never store your address." in page
     assert "for about a minute" in page
     assert "for 14 days" in page
@@ -266,7 +270,30 @@ def test_every_page_links_to_the_source_code(client):
         page = client.get(path).text
 
         assert 'href="https://github.com/jrwiegsDev/do-politics"' in page, path
-        assert ">Source code</a>" in page, path
+        assert f">Source code{NEW_TAB}</a>" in page, path
+
+
+# Read only by screen readers: a sighted visitor sees the new tab open.
+NEW_TAB = '<span class="visually-hidden"> (opens in a new tab)</span>'
+
+
+def outside_links(html: str) -> list[str]:
+    """Return each link to another site, from its opening tag to its </a>."""
+    return re.findall(r'<a href="https?://.*?</a>', html, re.DOTALL)
+
+
+def test_every_outside_link_opens_in_a_new_tab_and_says_so(client, conn):
+    add_pat(conn)
+    add_bill(conn)
+    pages = [client.get(path).text for path in ("/", "/privacy", "/terms")]
+    pages.append(client.get(f"/tiles/members/{PAT}").text)
+    pages.append(client.get(BILL).text)
+    links = [link for page in pages for link in outside_links(page)]
+
+    assert len(links) >= 10
+    for link in links:
+        assert 'rel="noopener" target="_blank"' in link, link
+        assert link.endswith(f"{NEW_TAB}</a>"), link
 
 
 def test_officials_tile_lists_the_senators_and_the_representative(
@@ -302,6 +329,105 @@ def test_officials_tile_says_when_the_house_seat_is_vacant(client, conn, monkeyp
 
     assert response.status_code == 200
     assert "This House seat is currently vacant." in response.text
+
+
+def test_officials_tile_lists_the_state_legislature_then_statewide_officials(
+    client, conn, monkeypatch
+):
+    add(conn, seated(SENATOR_A), seated(SENATOR_B), seated(REP_13))
+    add_illinois_state_officials(conn)
+    geocode_to(monkeypatch, CAPITOL)
+
+    text = client.post("/tiles/officials", data=ADDRESS).text
+
+    order = [
+        "In Congress",
+        "Casey Rep",
+        "Your state legislature",
+        "State Senate District 48",
+        "State House District 96",
+        "Frankie Senator",
+        "State Senator (Democrat)",
+        "Gale Rep",
+        "State Representative (Republican)",
+        "Statewide",
+        "Harper Governor",
+        "Governor (Democrat)",
+    ]
+    positions = [text.index(words) for words in order]
+    assert positions == sorted(positions)
+    assert "being added" not in text
+
+
+def test_a_state_officials_name_is_text_not_a_button(client, conn, monkeypatch):
+    add_illinois_state_officials(conn)
+    geocode_to(monkeypatch, CAPITOL)
+
+    text = client.post("/tiles/officials", data=ADDRESS).text
+
+    assert '<div class="state-official-name">Frankie Senator</div>' in text
+
+
+def test_a_seat_label_follows_the_title(client, conn, monkeypatch):
+    house = add_state_office(
+        conn, "state-house", "State Representative", "legislature", "lower"
+    )
+    add_state_official(
+        conn, house, "Max Rep", district_codes=["096"], seat_label="Subdistrict A"
+    )
+    geocode_to(monkeypatch, CAPITOL)
+
+    text = client.post("/tiles/officials", data=ADDRESS).text
+
+    assert "State Representative, Subdistrict A (Democrat)" in text
+
+
+def test_a_holder_with_no_party_is_shown_as_nonpartisan(client, conn, monkeypatch):
+    governor = add_state_office(conn, "governor", "Governor")
+    add_state_official(conn, governor, "Harper Governor", party=None)
+    geocode_to(monkeypatch, CAPITOL)
+
+    text = client.post("/tiles/officials", data=ADDRESS).text
+
+    assert "Governor (Nonpartisan)" in text
+
+
+def test_a_state_not_loaded_yet_says_its_officials_are_being_added(
+    client, conn, monkeypatch
+):
+    add(conn, seated(SENATOR_A), seated(SENATOR_B), seated(REP_13))
+    geocode_to(monkeypatch, CAPITOL)
+
+    text = client.post("/tiles/officials", data=ADDRESS).text
+
+    assert "State officials for Illinois are being added." in text
+    assert "Your state legislature" not in text
+    assert "Statewide" not in text
+
+
+def test_a_section_with_nobody_in_it_is_left_out(client, conn, monkeypatch):
+    governor = add_state_office(conn, "governor", "Governor")
+    add_state_official(conn, governor, "Harper Governor")
+    geocode_to(monkeypatch, CAPITOL)
+
+    text = client.post("/tiles/officials", data=ADDRESS).text
+
+    assert "Statewide" in text
+    assert "Your state legislature" not in text
+    assert "being added" not in text
+
+
+def test_a_state_officials_name_is_shown_as_text_and_never_as_html(
+    client, conn, monkeypatch
+):
+    governor = add_state_office(conn, "governor", "Governor")
+    add_state_official(conn, governor, "<b>Harper</b>")
+    geocode_to(monkeypatch, CAPITOL)
+
+    text = client.post("/tiles/officials", data=ADDRESS).text
+
+    assert "&lt;b&gt;Harper&lt;/b&gt;" in text
+    assert "<b>Harper</b>" not in text
 
 
 def test_a_name_is_shown_as_text_and_never_as_html(client, conn, monkeypatch):
@@ -545,6 +671,17 @@ def test_member_tile_shows_who_they_are_and_how_to_reach_them(client, conn):
     assert 'href="https://example.test/pat"' in response.text
 
 
+def test_member_tile_links_back_up_to_the_officials(client, conn):
+    add_pat(conn)
+
+    text = client.get(f"/tiles/members/{PAT}").text
+
+    assert (
+        '<a class="back-to-officials" href="#officials-tile">'
+        "Back to elected officials</a>"
+    ) in text
+
+
 def test_member_tile_never_links_to_something_that_is_not_a_web_address(client, conn):
     add_members(conn)
     add(conn, seated(PAT_IN_OFFICE | {"website": "javascript:alert(1)"}))
@@ -554,7 +691,10 @@ def test_member_tile_never_links_to_something_that_is_not_a_web_address(client, 
     assert "javascript:" not in response.text
 
 
-SALARY_LINK = '<a href="https://www.congress.gov/crs-product/RL30064" rel="noopener">'
+SALARY_LINK = (
+    '<a href="https://www.congress.gov/crs-product/RL30064" rel="noopener"'
+    ' target="_blank">'
+)
 
 
 def test_member_tile_shows_attendance_with_the_votes_counted_in_a_tooltip(client, conn):
@@ -587,7 +727,7 @@ def test_member_tile_shows_a_finished_year_s_pay_with_the_salary_in_a_tooltip(
         'aria-describedby="salary-T000001-2025-house">$87,000 per day voted</button>'
         in tile
     )
-    assert f"Salary: {SALARY_LINK}$174,000/year</a>" in tile
+    assert f"Salary: {SALARY_LINK}$174,000/year{NEW_TAB}</a>" in tile
     # A finished year counts every vote, so it is not "so far".
     assert 'id="votes-T000001-2025-house">2 of 2 votes</span>' in tile
 
@@ -654,7 +794,7 @@ def test_member_tile_pays_a_leader_more(client, conn):
 
     tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
 
-    assert f"Salary: {SALARY_LINK}$223,500/year</a>" in tile
+    assert f"Salary: {SALARY_LINK}$223,500/year{NEW_TAB}</a>" in tile
     assert "$223,500 per day voted</button>" in tile
 
 

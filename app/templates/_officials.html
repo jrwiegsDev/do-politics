@@ -1,34 +1,77 @@
 {% from "_photo.html" import photo %}
+
+{# A state official's row. Their names become buttons in DP-8, when there is
+   an office tile to open; until then a name is plain text. A placeholder
+   stands in for the photo until licensed state photos are stored. #}
+{% macro state_official(holder) -%}
+<li class="official">
+  {{ photo(holder, "photo-small") }}
+  <div>
+    <div class="state-official-name">{{ holder.name }}</div>
+    <div class="official-role">{{ holder.title }}{% if holder.seat_label %}, {{ holder.seat_label }}{% endif %} ({{ holder.party or "Nonpartisan" }})</div>
+  </div>
+</li>
+{%- endmacro %}
+
 <h2>{{ district.name }}</h2>
 {# Choosing a name asks the server for that member's tile and puts it in the
    member slot. The officials tile itself stays where it is. #}
-<ul class="officials">
-  {% for senator in senators %}
-  <li class="official">
-    {{ photo(senator, "photo-small") }}
-    <div>
-      <button type="button" class="official-name"
-              hx-get="/tiles/members/{{ senator.bioguide_id }}"
-              hx-target="#member-tile" hx-swap="innerHTML">{{ senator.name }}</button>
-      <div class="official-role">Senator ({{ senator.party }}, {{ senator.state }})</div>
-    </div>
-  </li>
-  {% endfor %}
-  {% if representative %}
-  <li class="official">
-    {{ photo(representative, "photo-small") }}
-    <div>
-      <button type="button" class="official-name"
-              hx-get="/tiles/members/{{ representative.bioguide_id }}"
-              hx-target="#member-tile" hx-swap="innerHTML">{{ representative.name }}</button>
-      <div class="official-role">Representative ({{ representative.party }}, {{ representative.state }})</div>
-    </div>
-  </li>
+<div class="officials">
+  <h3>In Congress</h3>
+  <ul>
+    {% for senator in senators %}
+    <li class="official">
+      {{ photo(senator, "photo-small") }}
+      <div>
+        <button type="button" class="official-name"
+                hx-get="/tiles/members/{{ senator.bioguide_id }}"
+                hx-target="#member-tile" hx-swap="innerHTML show:top">{{ senator.name }}</button>
+        <div class="official-role">Senator ({{ senator.party }}, {{ senator.state }})</div>
+      </div>
+    </li>
+    {% endfor %}
+    {% if representative %}
+    <li class="official">
+      {{ photo(representative, "photo-small") }}
+      <div>
+        <button type="button" class="official-name"
+                hx-get="/tiles/members/{{ representative.bioguide_id }}"
+                hx-target="#member-tile" hx-swap="innerHTML show:top">{{ representative.name }}</button>
+        <div class="official-role">Representative ({{ representative.party }}, {{ representative.state }})</div>
+      </div>
+    </li>
+    {% else %}
+    <li>
+      <div class="vacant">This House seat is currently vacant.</div>
+    </li>
+    {% endif %}
+  </ul>
+
+  {# None means the state's offices are not loaded yet. A section with nobody
+     in it is left out. #}
+  {% if state_officials is none %}
+    {% if state_districts %}
+    <p class="state-note">State officials for {{ state_name }} are being added.</p>
+    {% endif %}
   {% else %}
-  <li>
-    <div class="vacant">This House seat is currently vacant.</div>
-  </li>
+    {% if state_officials.legislature %}
+    <h3>Your state legislature</h3>
+    <p class="state-districts">{{ state_districts | map(attribute="name") | join(" · ") }}</p>
+    <ul>
+      {% for holder in state_officials.legislature %}
+      {{ state_official(holder) }}
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if state_officials.statewide %}
+    <h3>Statewide</h3>
+    <ul>
+      {% for holder in state_officials.statewide %}
+      {{ state_official(holder) }}
+      {% endfor %}
+    </ul>
+    {% endif %}
   {% endif %}
-</ul>
+</div>
 
 {% include "_clear_tiles.html" %}

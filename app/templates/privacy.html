@@ -5,10 +5,11 @@
 {% block content %}
 <main class="policy">
   <h2>Privacy Policy</h2>
-  <p class="policy-date">Last updated: November 22, 2026</p>
+  <p class="policy-date">Last updated: December 4, 2026</p>
 
   <p>
-    DoPolitics shows you who represents you in Congress and how they vote. To
+    DoPolitics shows you who represents you in Congress and in your state, and
+    how your members of Congress vote. To
     do that, it needs your street address for a moment. This page says
     everything that happens to information about you, in plain words.
   </p>
@@ -18,8 +19,8 @@
     <li>
       When you look up your officials, your address is sent to the U.S. Census
       Bureau's Geocoder, a free public government service, which turns it into
-      map coordinates. We use those to find your congressional district, then
-      discard both the address and the coordinates.
+      map coordinates. We use those to find your congressional and state
+      legislative districts, then discard both the address and the coordinates.
     </li>
     <li>
       We never store your address. It is not saved in our database, written to
@@ -29,7 +30,7 @@
     <li>
       The Census Bureau receives your address in order to answer the request.
       What it does with it is covered by
-      <a href="https://www.census.gov/about/policies/privacy/privacy-policy.html" rel="noopener">its own privacy policy</a>.
+      <a href="https://www.census.gov/about/policies/privacy/privacy-policy.html" rel="noopener" target="_blank">its own privacy policy<span class="visually-hidden"> (opens in a new tab)</span></a>.
     </li>
   </ul>
 
@@ -48,7 +49,7 @@
       type. It never includes your street address, which travels inside the
       request itself, not in the page address. The words you type into Bill
       Search are part of the page address, so they do appear in those records.
-      <a href="https://render.com/privacy" rel="noopener">Render's privacy policy</a>
+      <a href="https://render.com/privacy" rel="noopener" target="_blank">Render's privacy policy<span class="visually-hidden"> (opens in a new tab)</span></a>
       covers those records.
     </li>
   </ul>
@@ -91,14 +92,14 @@
     The plain-language bill summaries are written ahead of time by Claude, an
     AI model made by Anthropic, from the official summaries. Claude never
     receives anything about visitors.
-    <a href="https://github.com/jrwiegsDev/do-politics/blob/main/docs/editorial-policy.md" rel="noopener">Our editorial policy</a>
+    <a href="https://github.com/jrwiegsDev/do-politics/blob/main/docs/editorial-policy.md" rel="noopener" target="_blank">Our editorial policy<span class="visually-hidden"> (opens in a new tab)</span></a>
     says how the summaries are written and reviewed.
   </p>
 
   <h3>Changes to this policy</h3>
   <p>
     If this policy changes, the date at the top changes too, and
-    <a href="https://github.com/jrwiegsDev/do-politics/commits/main/app/templates/privacy.html" rel="noopener">every past version is public on GitHub</a>.
+    <a href="https://github.com/jrwiegsDev/do-politics/commits/main/app/templates/privacy.html" rel="noopener" target="_blank">every past version is public on GitHub<span class="visually-hidden"> (opens in a new tab)</span></a>.
   </p>
 
   {% if contact_email %}

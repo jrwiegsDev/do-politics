@@ -98,7 +98,7 @@
     ({{ bill.generated.source_action_desc }},
     {{ bill.generated.source_action_on | long_date }}){% if bill.generated.reviewed %}, and reviewed by
     DoPolitics before it appeared{% endif %}.
-    <a href="https://github.com/jrwiegsDev/do-politics/blob/main/docs/editorial-policy.md" rel="noopener">Read our editorial policy</a>
+    <a href="https://github.com/jrwiegsDev/do-politics/blob/main/docs/editorial-policy.md" rel="noopener" target="_blank">Read our editorial policy<span class="visually-hidden"> (opens in a new tab)</span></a>
   </p>
 </div>
 {% endif %}
@@ -119,6 +119,6 @@
   Summaries are written by the Congressional Research Service, part of the
   Library of Congress.
   {% if bill.source_url.startswith("https://") %}
-  <a href="{{ bill.source_url }}" rel="noopener">Read the bill on Congress.gov</a>
+  <a href="{{ bill.source_url }}" rel="noopener" target="_blank">Read the bill on Congress.gov<span class="visually-hidden"> (opens in a new tab)</span></a>
   {% endif %}
 </p>

@@ -13,6 +13,7 @@ from helpers import (
     add,
     add_bill,
     add_generated,
+    add_illinois_state_officials,
     add_members,
     add_vote,
     summary,
@@ -106,6 +107,38 @@ def test_lookup_also_returns_the_state_districts(client, conn, monkeypatch):
             "geoid": "17096",
         },
     ]
+
+
+def test_lookup_also_returns_the_state_officials(client, conn, monkeypatch):
+    add(conn, seated(SENATOR_A), seated(SENATOR_B), seated(REP_13))
+    add_illinois_state_officials(conn)
+    geocode_to(monkeypatch, CAPITOL)
+
+    body = client.post("/lookup", json=ADDRESS).json()
+
+    legislature = body["state_officials"]["legislature"]
+    assert [o["name"] for o in legislature] == ["Frankie Senator", "Gale Rep"]
+    assert legislature[0] == {
+        "category": "legislature",
+        "title": "State Senator",
+        "name": "Frankie Senator",
+        "party": "Democrat",
+        "seat_label": None,
+    }
+    assert [o["name"] for o in body["state_officials"]["statewide"]] == [
+        "Harper Governor"
+    ]
+
+
+def test_lookup_gives_null_state_officials_for_a_state_not_loaded_yet(
+    client, conn, monkeypatch
+):
+    add(conn, seated(SENATOR_A), seated(SENATOR_B), seated(REP_13))
+    geocode_to(monkeypatch, CAPITOL)
+
+    body = client.post("/lookup", json=ADDRESS).json()
+
+    assert body["state_officials"] is None
 
 
 def test_lookups_past_the_limit_get_429_and_never_reach_the_census(

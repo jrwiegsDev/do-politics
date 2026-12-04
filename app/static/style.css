@@ -182,6 +182,15 @@ body {
 }
 
 @media (min-width: 50rem) {
+  /* Before a member is chosen, the officials tile is as tall as what it
+     holds, up to the same height it gets beside the member tile, then it
+     scrolls. Congress and a state's officials would otherwise run the page
+     long, and the list grows as more offices are added. A short list, such
+     as a state not loaded yet, leaves no empty space under it. */
+  .tiles:has(#member-tile:empty) #officials-tile {
+    max-height: clamp(18rem, 62vh, 44rem);
+  }
+
   .tiles:has(#member-tile:not(:empty)) #officials-tile,
   .tiles:has(#member-tile:not(:empty)) #member-tile {
     height: clamp(18rem, 62vh, 44rem);
@@ -325,11 +334,34 @@ a:focus-visible {
   outline-offset: 2px;
 }
 
-/* The officials tile. */
-.officials {
+/* The officials tile: Congress, then the state legislature and the
+   statewide officials, each a heading and a list. */
+.officials ul {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.officials h3:first-child {
+  margin-top: 0;
+}
+
+.state-districts,
+.state-note {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.state-districts {
+  margin: -0.25rem 0 0.25rem;
+}
+
+.state-note {
+  margin: 1rem 0 0;
+}
+
+.state-official-name {
+  font-weight: 600;
 }
 
 .officials li {
@@ -441,8 +473,8 @@ button.vote-title {
 
 /* On a phone the page scrolls rather than the tiles, so a long list would
    make the page longer with every "Show more votes". Instead the votes, and
-   the officials (only three today, more once state legislators are added),
-   scroll inside a box at most 70% of the screen tall. svh is the screen's
+   the officials (Congress, the state legislature and statewide), scroll
+   inside one box at most 70% of the screen tall. svh is the screen's
    height with the browser's toolbars showing, so the box never runs under
    them; vh is the fallback for older browsers. Once the box is scrolled to
    its end, scrolling carries on to the page. On a wide screen the whole
@@ -465,6 +497,19 @@ button.vote-title {
 .contact li,
 .attendance li {
   padding: 0.125rem 0;
+}
+
+/* The link back up to the officials, on a phone only (see _member.html). */
+.back-to-officials {
+  display: inline-block;
+  margin-bottom: 0.75rem;
+  font-size: 0.9375rem;
+}
+
+@media (min-width: 50rem) {
+  .back-to-officials {
+    display: none;
+  }
 }
 
 /* The member's photo, name, attendance and pay, contact line and the vote

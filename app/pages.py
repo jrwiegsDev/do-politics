@@ -36,6 +36,7 @@ from app.service import service_lines
 from app.usage import count_bill_view, count_lookup, count_search
 from app.votes import find_attendance, find_policy_areas, find_recent_votes
 from ingest.congress import bill_label, ordinal, today_in_washington
+from ingest.states import NAME_BY_FIPS
 
 # How many votes the member tile shows at a time.
 PAGE_SIZE = 20
@@ -289,8 +290,11 @@ def officials_tile(
         )
 
     # Only the state is counted; the district, like the address, is not kept.
-    count_lookup(conn, "found", result["district"]["state_fips"])
-    return templates.TemplateResponse(request, "_officials.html", result)
+    state_fips = result["district"]["state_fips"]
+    count_lookup(conn, "found", state_fips)
+    return templates.TemplateResponse(
+        request, "_officials.html", result | {"state_name": NAME_BY_FIPS[state_fips]}
+    )
 
 
 def label_years(attendance: list[dict]) -> list[dict]:
