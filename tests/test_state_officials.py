@@ -59,6 +59,7 @@ def test_the_legislators_for_the_points_districts_are_found(conn):
         "person_id": ANY,  # the Open States or curated id
         "category": "legislature",
         "title": "State Senator",
+        "ballot": "party-nominated",
         "name": "Frankie Senator",
         "party": "Democrat",
         "seat_label": None,

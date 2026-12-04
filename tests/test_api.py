@@ -123,6 +123,7 @@ def test_lookup_also_returns_the_state_officials(client, conn, monkeypatch):
         "person_id": ANY,  # the Open States or curated id
         "category": "legislature",
         "title": "State Senator",
+        "ballot": "party-nominated",
         "name": "Frankie Senator",
         "party": "Democrat",
         "seat_label": None,

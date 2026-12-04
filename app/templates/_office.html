@@ -1,9 +1,11 @@
 {% from "_photo.html" import photo %}
+{% from "_party.html" import party_label %}
 {# How each kind of ballot fills a seat, in the words the tile uses. #}
 {% set BALLOT_WORDS = {
   "party-nominated": "a partisan election",
   "top-two": "a top-two election: every candidate runs in one primary, and the top two face off",
   "top-four": "a top-four primary, then a ranked-choice general election",
+  "majority-top-two": "an open primary: a majority wins outright, otherwise the top two meet in a runoff",
   "nonpartisan": "a nonpartisan election",
 } %}
 {# A state official's tile, in the member slot. A state office has no votes
@@ -16,7 +18,7 @@
   {{ photo(official, "photo-large") }}
   <div class="member-info">
     <h2>{{ official.name }}</h2>
-    <p class="official-role">{{ official.title }}{% if official.seat_label %}, {{ official.seat_label }}{% endif %} ({{ official.party or "Nonpartisan" }})</p>
+    <p class="official-role">{{ official.title }}{% if official.seat_label %}, {{ official.seat_label }}{% endif %}{{ party_label(official) }}</p>
     <p class="official-role">{% if official.district_names %}{{ official.district_names | join(" · ") }}{% else %}Statewide, {{ state_name }}{% endif %}</p>
     {% if official.took_office_on %}
     <p class="service">In office since {{ official.took_office_on | long_date }}</p>
