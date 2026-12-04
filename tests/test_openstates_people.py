@@ -355,6 +355,43 @@ def test_a_listed_name_places_a_seat_over_several_districts(illinois_offices):
     assert [(row[3], row[4]) for row in house] == [(["001", "002"], "Seat A")]
 
 
+def test_a_one_chamber_legislature_loads_onto_the_upper_map(committing_conn):
+    # Nebraska's shape: one office on the upper map, and Open States writes
+    # its members' roles as type "legislature" rather than upper or lower.
+    # The test database holds Illinois's maps, so the file says IL.
+    one_chamber = """\
+state: IL
+offices:
+  - slug: legislature
+    title: State Senator
+    category: legislature
+    seats: 1
+    districts: upper
+    ballot: nonpartisan
+    selection: contested
+    term_years: 4
+    holders_from: openstates
+    sources: [https://example.gov/legislature]
+"""
+    assert (
+        curated_offices.load(
+            committing_conn, {"il.yaml": one_chamber.encode()}, CURATED_SHA
+        )
+        == []
+    )
+    unicameral = person(SENATOR_ID, "Sam Senator", "legislature", "13")
+
+    failed = openstates_people.load(
+        committing_conn, people(senator=unicameral), SHA, TODAY
+    )
+
+    assert failed == []
+    assert holders(committing_conn) == [
+        ("legislature", SENATOR_ID, "Sam Senator", ["013"], None, None,
+         date(2023, 1, 11), "openstates"),
+    ]  # fmt: skip
+
+
 def test_a_seat_with_no_district_on_the_map_is_left_out(illinois_offices):
     tribal = person("6fa459ea-ee8a-3ca4-894e-db77e160355e", "Tay Tribal", "lower",
                     "Tribal seat")  # fmt: skip
