@@ -338,11 +338,12 @@ class Robots:
     Claude-User or for Claude-Web, or when it blocks ChatGPT-User or
     Perplexity-User from the whole site.
 
-    A host is closed when its robots.txt turns one of those agents away from
-    the whole site, or answers 401 or 403, as Python's own robotparser takes
-    it. Then every host of the same organization (see organization()) is
-    closed too, whatever its own robots.txt says. prime() reads every robots.txt
-    a run needs before any page, so a sibling met first is still caught.
+    A robots.txt answering 401 or 403 closes its host, as Python's own
+    robotparser takes it. When a group naming an AI agent bars the whole
+    site, every host of the same organization (see organization()) is closed
+    too, whatever its own robots.txt says; any other refusal closes only its
+    own host. prime() reads every robots.txt a run needs before any page, so
+    a sibling met first is still caught.
     """
 
     def __init__(self, pause: float = PAUSE_SECONDS) -> None:
@@ -379,17 +380,28 @@ class Robots:
         if site not in self.sites:
             self.sites[site] = self.read(site)
             parser = self.sites[site]
-            if parser is not None and self.closes_site(parser, site):
+            if parser is not None and self.turns_away_ai(parser, site):
                 host = host_of(site)
                 self.closed.setdefault(organization(host), host)
         return self.sites[site]
 
     @staticmethod
-    def closes_site(parser: RobotFileParser, site: str) -> bool:
-        return any(
-            not parser.can_fetch(agent, f"{site}/")
-            for agent in (USER_AGENT, *PAGE_AGENTS, *SITE_AGENTS)
-        )
+    def turns_away_ai(parser: RobotFileParser, site: str) -> bool:
+        """Say whether robots.txt has a group naming an AI agent that bars the whole site.
+
+        Only that closes the host's siblings. A User-agent: * group, a group
+        for us alone, or a robots.txt answering 401 or 403 closes the host
+        itself and nothing else (Joe, 2026-12-05).
+        """
+        entries = getattr(parser, "entries", [])
+        for agent in (*PAGE_AGENTS, *SITE_AGENTS):
+            named = any(
+                agent.lower() in (name.lower() for name in entry.useragents)
+                for entry in entries
+            )
+            if named and not parser.can_fetch(agent, f"{site}/"):
+                return True
+        return False
 
     def refused(self, url: str) -> str | None:
         """Return why robots.txt keeps us from the URL, or None if nothing does.
