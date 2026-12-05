@@ -150,22 +150,39 @@ def find_state_officials(
     }
 
 
+# The description an office tile shows: the newest approved row, else the
+# newest draft, never a rejected one, as the bill tile picks its summary.
+# "How this reaches you" comes only with approval. (It is passed to the
+# template as "description", not "copy": Jinja would find a dict's own copy()
+# method first.)
+OFFICE_COPY_SQL = """
+SELECT what_it_does,
+       CASE WHEN status = 'approved' THEN how_it_reaches_you END AS how_it_reaches_you,
+       status = 'approved' AS reviewed
+FROM state_office_copy
+WHERE office_id = %(office_id)s
+  AND status IN ('approved', 'draft')
+ORDER BY status = 'approved' DESC, generated_at DESC, id DESC
+LIMIT 1;
+"""
+
+
 def find_state_official(
     conn: psycopg.Connection,
     person_id: str,
     on_date: date | None = None,
 ) -> dict | None:
-    """Return one state official serving on the day, their office and its links, or None."""
+    """Return one state official serving on the day, their office, its links and copy, or None."""
     params = {"person_id": person_id, "on_date": on_date or today_in_washington()}
     with conn.cursor(row_factory=dict_row) as cur:
         official = cur.execute(FIND_STATE_OFFICIAL_SQL, params).fetchone()
         if official is None:
             return None
-        links = cur.execute(
-            FIND_ACTION_LINKS_SQL, {"office_id": official["office_id"]}
-        ).fetchall()
+        office = {"office_id": official["office_id"]}
+        links = cur.execute(FIND_ACTION_LINKS_SQL, office).fetchall()
+        description = cur.execute(OFFICE_COPY_SQL, office).fetchone()
 
-    return official | {"actions": links}
+    return official | {"actions": links, "description": description}
 
 
 OPEN_STATES_FILES = "https://github.com/openstates/people/"

@@ -12,7 +12,7 @@ WIDE: ViewportSize = {"width": 1280, "height": 800}
 
 @pytest.fixture
 def treasurer(committing_conn):
-    """Seat a made-up Illinois Treasurer whose office has one action link."""
+    """Seat a made-up Illinois Treasurer whose office has one action link and a draft description."""
     office = add_state_office(committing_conn, "treasurer", "Treasurer", term_years=4)
     add_state_official(committing_conn, office, "Quinn Treasurer")
     add_action_link(
@@ -20,6 +20,18 @@ def treasurer(committing_conn):
         office,
         "Search for unclaimed money",
         "https://example.gov/cash",
+    )
+    committing_conn.execute(
+        """
+        INSERT INTO state_office_copy (
+            office_id, sources_hash, source_urls, what_it_does,
+            how_it_reaches_you, model, prompt_version, input_tokens,
+            output_tokens, cost_usd)
+        VALUES (%s, 'hash', '{https://example.gov/treasurer}',
+                'The Treasurer keeps the state''s money.', 'Not shown yet.',
+                'claude-opus-5-5', 'test', 1, 1, 0)
+        """,
+        [office],
     )
     committing_conn.commit()
 
@@ -47,6 +59,12 @@ def test_choosing_a_state_official_opens_their_tile_with_the_offices_links(
     office = page.locator("#member-tile")
     expect(office.get_by_role("heading", name="Quinn Treasurer")).to_be_visible()
     expect(office).to_contain_text("A 4-year term, filled in a partisan election.")
+    expect(
+        office.get_by_role("heading", name="What this office does in Illinois")
+    ).to_be_visible()
+    expect(office).to_contain_text("The Treasurer keeps the state's money.")
+    expect(office).to_contain_text("Not yet reviewed by human eyes.")
+    expect(office.get_by_role("heading", name="How this reaches you")).to_have_count(0)
     expect(
         office.get_by_role("heading", name="How you can Do Politics")
     ).to_be_visible()

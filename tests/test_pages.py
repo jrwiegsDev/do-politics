@@ -2112,7 +2112,7 @@ def test_office_tile_gives_a_contested_next_election_plainly(client, conn):
     assert "Next election: Nov 5, 2030." in tile
 
 
-def test_office_tile_has_no_office_description_until_one_is_reviewed(client, conn):
+def test_office_tile_has_no_office_description_until_one_is_written(client, conn):
     governor = add_state_office(conn, "governor", "Governor")
     person_id = add_state_official(conn, governor, "Harper Governor")
 
@@ -2120,6 +2120,89 @@ def test_office_tile_has_no_office_description_until_one_is_reviewed(client, con
 
     assert "What this office does" not in tile
     assert "How this reaches you" not in tile
+
+
+def add_office_copy(conn, office_id, status, what, how, hours_ago=0) -> None:
+    """Store a made-up office description, written hours_ago hours ago."""
+    conn.execute(
+        """
+        INSERT INTO state_office_copy (
+            office_id, sources_hash, source_urls, what_it_does, how_it_reaches_you,
+            model, prompt_version, status, reviewed_at, input_tokens,
+            output_tokens, cost_usd, generated_at)
+        VALUES (%s, %s, '{https://example.gov/office}', %s, %s, 'claude-opus-5-5',
+                'test', %s, CASE WHEN %s = 'draft' THEN NULL ELSE now() END,
+                1, 1, 0, now() - make_interval(hours => %s))
+        """,
+        [office_id, f"hash-{what}", what, how, status, status, hours_ago],
+    )
+
+
+def test_office_tile_shows_an_approved_description_in_full(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+    add_office_copy(conn, governor, "approved", "It runs the state.", "It reaches you.")
+
+    tile = office_tile(client, person_id)
+
+    assert "<h3>What this office does in Illinois</h3>" in tile
+    assert '<p class="generated-text">It runs the state.</p>' in tile
+    assert "<h3>How this reaches you</h3>" in tile
+    assert '<p class="generated-text">It reaches you.</p>' in tile
+    assert "Not yet reviewed" not in tile
+    assert "reviewed by DoPolitics before it appeared" in tile
+    assert "editorial-policy.md" in tile
+    # It leads the tile, before when voters get a say.
+    assert tile.index("What this office does") < tile.index("When you get a say")
+
+
+def test_office_tile_marks_a_draft_and_holds_back_how_it_reaches_you(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+    add_office_copy(conn, governor, "draft", "It runs the state.", "It reaches you.")
+
+    tile = office_tile(client, person_id)
+
+    assert "It runs the state." in tile
+    assert "<strong>Not yet reviewed by human eyes.</strong>" in tile
+    assert "How this reaches you</h3>" not in tile
+    assert "It reaches you." not in tile
+    assert "reviewed by DoPolitics" not in tile
+
+
+def test_office_tile_never_shows_a_rejected_description(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+    add_office_copy(conn, governor, "rejected", "Wrong words.", "Wrong too.")
+
+    tile = office_tile(client, person_id)
+
+    assert "Wrong words." not in tile
+    assert "What this office does" not in tile
+
+
+def test_office_tile_keeps_approved_words_over_a_newer_draft(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+    add_office_copy(conn, governor, "approved", "Approved words.", "Reaches.", 5)
+    add_office_copy(conn, governor, "draft", "Newer draft.", "Reaches too.", 1)
+
+    tile = office_tile(client, person_id)
+
+    assert "Approved words." in tile
+    assert "Newer draft." not in tile
+    assert "Not yet reviewed" not in tile
+
+
+def test_office_tile_shows_a_description_as_text_and_never_as_html(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+    add_office_copy(conn, governor, "draft", "<script>alert(1)</script>", "x")
+
+    tile = office_tile(client, person_id)
+
+    assert "<script>alert(1)</script>" not in tile
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in tile
 
 
 def test_office_tile_lists_its_sources_once_each_in_new_tabs(client, conn):
