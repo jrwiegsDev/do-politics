@@ -412,35 +412,44 @@ That state kept the holders it had, and every other state loaded. Every problem 
 
 An office tile's "What this office does" and "How this reaches you" are written by Claude from the official pages the office cites, then reviewed like bill summaries (README, "Office copy"). Nothing is scheduled: each step is run by hand, and only `sample` and `submit` spend money, never more than `--budget`.
 
-Only the summary cron jobs hold `ANTHROPIC_API_KEY` (the **anthropic-api** env group); the web service does not, so the key is never in the process that serves visitors. The steps that call Claude therefore run as **one-off jobs** on the `revise-summaries` cron service: a job runs that service's newest build with its environment (the database and the key), prints to the job's logs, and stops. Each command below is run in Terminal on the Mac, from any folder; the Render CLI finds the service by its ID through your login.
+Only the summary cron jobs hold `ANTHROPIC_API_KEY` (the **anthropic-api** env group); the web service does not, so the key is never in the process that serves visitors. The steps run in an **ephemeral shell**, a temporary copy of the web service that the live site never sees, and the key is typed into that shell for that session only: it is not saved, not in the shell's history, and gone when the shell exits. (One-off jobs on `revise-summaries` were tried on 2026-12-05 and do not work here: the Render CLI's `render jobs create` refuses a cron job's `crn-` ID, and Render's API needs a key with `services.read_write`, which the backup's key is scoped not to have.)
 
-1. Fetch the pages into production (no key needed; about 20 minutes the first time, one request a second):
-   ```
-   render jobs create crn-dbsug68ae00c7394n3j0 --start-command "uv run --no-sync python -m ingest.office_sources"
-   ```
-   The job's logs end listing the pages it couldn't use and any office left with none. Send that list to the research session; it adds readable official pages in state-officeholders, and the next run fetches them.
-2. See what writing them could cost (counting tokens is free):
-   ```
-   render jobs create crn-dbsug68ae00c7394n3j0 --start-command "uv run --no-sync python -m ingest.office_copy estimate"
-   ```
-   On 2026-12-05, locally: 384 offices, 2.9 million input tokens, at most $13.53 through the Batch API.
-3. Send them as one batch at half price, with a budget a little over the estimate's Batch API line:
-   ```
-   render jobs create crn-dbsug68ae00c7394n3j0 --start-command "uv run --no-sync python -m ingest.office_copy submit --budget 15"
-   ```
-   The logs print the batch ID (`msgbatch_...`).
-4. A batch usually ends within an hour (at most 24). Collect it:
-   ```
-   render jobs create crn-dbsug68ae00c7394n3j0 --start-command "uv run --no-sync python -m ingest.office_copy collect msgbatch_..."
-   ```
-   Before it ends, the logs say the batch is still running; run it again later. Running it twice stores nothing twice.
-5. Review needs no key but does need a keyboard, so it runs over SSH on the web service, like the summaries (see [Each session](#each-session)), in `/opt/render/project/src`:
-   ```
-   TZ=America/Chicago uv run --no-sync python -m ingest.office_copy review
-   ```
-   `a` approves, `r` rejects, `v` prints the text the draft was written from, `s` skips, `q` stops; after `a` or `r`, a note or Enter for none. Each decision is saved as it is made.
+Before step 1, load the newest state files so the offices cite today's sources: in the Render Dashboard, open `load-state-officials` and click **Trigger Run**, or wait for the 07:30 UTC run.
 
-Each job's logs are in the Render Dashboard under `revise-summaries`, **Jobs**, or `render jobs list crn-dbsug68ae00c7394n3j0`. Run steps 1 to 4 again after the research session adds or changes sources: only offices whose text changed are written again.
+1. In Terminal, from any folder: `render ssh dopolitics --ephemeral`. Starting takes about a minute; the prompt changes to `render@...`, and everything typed now runs on the temporary copy.
+2. `uv sync --frozen --no-dev` installs the packages (about a minute).
+3. Fetch the pages (no key needed; about 20 to 25 minutes, one request a second; keep the window open, and the Mac awake):
+   ```
+   uv run --no-sync python -m ingest.office_sources
+   ```
+   It ends listing the pages it couldn't use and any office left with none. Send that list to the research session; it adds readable official pages in state-officeholders, and the next run fetches them. A dropped connection loses nothing: each page is saved as it is fetched, and running it again picks up the rest.
+4. `read -rs ANTHROPIC_API_KEY`, paste the key (nothing shows), and press Enter. Copy it from the Render Dashboard (**Env Groups**, **anthropic-api**) or the Claude Console; never into a chat or a file.
+5. `export ANTHROPIC_API_KEY`
+6. See what writing them could cost (counting tokens is free):
+   ```
+   uv run --no-sync python -m ingest.office_copy estimate
+   ```
+   On 2026-12-05: 384 offices, 3.0 million input tokens, at most $13.76 through the Batch API.
+7. Send them as one batch at half price, with a budget a little over the estimate's Batch API line:
+   ```
+   uv run --no-sync python -m ingest.office_copy submit --budget 15
+   ```
+   It prints the batch ID (`msgbatch_...`) and the command to collect it. Keep the ID.
+8. `exit` ends the temporary copy, and the key with it.
+
+A batch usually ends within an hour (at most 24). To collect it, repeat steps 1, 2, 4 and 5 in a new ephemeral shell, then:
+```
+uv run --no-sync python -m ingest.office_copy collect msgbatch_...
+```
+Before it ends, it says the batch is still running; try again later. Running it twice stores nothing twice. Then `exit`.
+
+Review needs no key, so it runs in a normal SSH session on the web service, like the summaries (see [Each session](#each-session)), in `/opt/render/project/src`:
+```
+TZ=America/Chicago uv run --no-sync python -m ingest.office_copy review
+```
+`a` approves, `r` rejects, `v` prints the text the draft was written from, `s` skips, `q` stops; after `a` or `r`, a note or Enter for none. Each decision is saved as it is made.
+
+Run steps 1 to 8 again after the research session adds or changes sources: only offices whose text changed are written again.
 
 ## January 3, 2027: a new Congress
 
