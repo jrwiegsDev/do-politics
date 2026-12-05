@@ -3,6 +3,7 @@
 import http.client
 import io
 import logging
+import ssl
 import sys
 import urllib.error
 import urllib.request
@@ -11,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from ingest.fetch import ATTEMPTS, Download, backoff_delay, read_url
+from ingest.fetch import ATTEMPTS, TLS_CONTEXT, Download, backoff_delay, read_url
 from ingest.logs import LOG_FORMAT, configure_logging
 from ingest.votes import fetch_xml
 
@@ -72,7 +73,7 @@ def fake_urlopen(monkeypatch, outcomes):
     """Make urlopen return or raise each outcome in turn, and count the calls."""
     calls = []
 
-    def urlopen(request, timeout):
+    def urlopen(request, timeout, context=None):
         outcome = outcomes[len(calls)]
         calls.append(request)
         if isinstance(outcome, BaseException):
@@ -182,6 +183,16 @@ def test_it_gives_up_after_the_last_attempt_with_the_last_error(monkeypatch, wai
     assert waits == [1, 2, 3]
 
 
+def test_a_caller_can_ask_for_fewer_attempts(monkeypatch, waits):
+    stalls = [StallingResponse(TimeoutError("timed out")) for _ in range(2)]
+    calls = fake_urlopen(monkeypatch, stalls)
+
+    with pytest.raises(TimeoutError):
+        read_url(URL, timeout=30, attempts=2)
+    assert len(calls) == 2
+    assert waits == [1]
+
+
 def test_a_failed_response_is_closed_before_trying_again(monkeypatch, waits):
     error = http_error(503)
     fake_urlopen(monkeypatch, [error, FakeResponse(b"ok")])
@@ -193,14 +204,29 @@ def test_a_failed_response_is_closed_before_trying_again(monkeypatch, waits):
 def test_the_request_and_timeout_are_passed_through_unchanged(monkeypatch):
     seen = {}
 
-    def urlopen(request, timeout):
+    def urlopen(request, timeout, context=None):
         seen["request"], seen["timeout"] = request, timeout
+        seen["context"] = context
         return FakeResponse(b"ok")
 
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
     read_url(URL, timeout=12)
 
-    assert seen == {"request": URL, "timeout": 12}
+    assert seen == {"request": URL, "timeout": 12, "context": TLS_CONTEXT}
+
+
+def test_every_download_trusts_certifis_roots_and_still_checks_them():
+    # The Mac's own root file lacked roots state sites use; certifi's has them.
+    assert TLS_CONTEXT.verify_mode == ssl.CERT_REQUIRED
+    assert TLS_CONTEXT.check_hostname
+    roots = {
+        value
+        for cert in TLS_CONTEXT.get_ca_certs()
+        for name in cert["subject"]
+        for key, value in name
+        if key == "commonName"
+    }
+    assert "Sectigo Public Server Authentication Root R46" in roots
 
 
 @pytest.mark.parametrize(("attempt", "low", "high"), [(1, 1, 2), (2, 2, 3), (3, 4, 5)])
@@ -406,6 +432,7 @@ def test_every_loader_that_fetches_sets_up_its_log_lines():
         "congressional_districts.py",
         "curated_offices.py",
         "members.py",
+        "office_sources.py",
         "officials.py",
         "openstates_people.py",
         "photos.py",

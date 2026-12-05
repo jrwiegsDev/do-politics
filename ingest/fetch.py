@@ -13,10 +13,13 @@ holds a request's headers, where the Congress.gov API key travels.
 import http.client
 import logging
 import random
+import ssl
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+
+import certifi
 
 # Statuses worth asking again for. 429 means "too many requests, slow down",
 # and the 5xx codes are the server's own failures. 403 normally means "not
@@ -36,6 +39,14 @@ NETWORK_ERRORS = (
 )
 
 ATTEMPTS = 4
+
+# Every download trusts the same roots, Mozilla's list as certifi ships it,
+# rather than the machine's own file: macOS's /etc/ssl/cert.pem lacked roots
+# that state sites use (Sectigo Public Server Authentication Root R46, for
+# revisor.mo.gov), so a run on a Mac and one on Render could disagree about
+# the same site. Dependabot keeps certifi current. Hostnames and certificates
+# are still checked as create_default_context() always checks them.
+TLS_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 BASE_DELAY_SECONDS = 1.0
 
 # A helper logs; each loader's main decides where the lines go.
@@ -72,7 +83,9 @@ def read_once(
     With max_bytes, one byte more than allowed is read, so a body that is
     too large is caught without reading the rest of it.
     """
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with urllib.request.urlopen(
+        request, timeout=timeout, context=TLS_CONTEXT
+    ) as response:
         if max_bytes is None:
             body = response.read()
         else:
@@ -86,15 +99,17 @@ def read_url(
     request: urllib.request.Request | str,
     timeout: float,
     max_bytes: int | None = None,
+    attempts: int = ATTEMPTS,
 ) -> Download:
-    """Download a URL whole, trying up to ATTEMPTS times before giving up.
+    """Download a URL whole, trying up to `attempts` times before giving up.
 
     A status not in RETRY_STATUSES, such as 404, is raised at once, since
     asking again would get the same answer, and so is a body over max_bytes.
     The last attempt sits outside the loop, so its failure is raised to the
-    caller as it is.
+    caller as it is. A job that visits many sites it doesn't depend on can
+    pass fewer attempts, so one site that never answers costs less time.
     """
-    for attempt in range(1, ATTEMPTS):
+    for attempt in range(1, attempts):
         try:
             return read_once(request, timeout, max_bytes)
         except urllib.error.HTTPError as error:
@@ -112,7 +127,7 @@ def read_url(
             failure,
             delay,
             attempt,
-            ATTEMPTS,
+            attempts,
         )
         time.sleep(delay)
     return read_once(request, timeout, max_bytes)

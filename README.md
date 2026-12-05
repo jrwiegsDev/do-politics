@@ -51,7 +51,7 @@ Plain-language summaries, and a short "How this does you" callout, are written b
 | Web app | Jinja2 templates served by the same FastAPI app, HTMX, a hand-written stylesheet |
 | Database | PostgreSQL + PostGIS |
 | Migrations | Alembic, written as plain SQL |
-| Ingestion | Python, psycopg, pyshp, Beautiful Soup |
+| Ingestion | Python, psycopg, pyshp, Beautiful Soup, pypdf, certifi |
 | Dependencies | uv |
 | Local dev | Docker Compose (Postgres 18 + PostGIS 3.6) |
 | Testing | pytest, pytest-cov, Playwright (pytest-playwright) end-to-end in Chromium |
@@ -307,6 +307,21 @@ uv run --env-file .env python -m ingest.openstates_people
 A state fails, keeping the rows it had while the others load, when a district is not on today's map, when an office marked `openstates` has nobody in Open States (the fix is to mark it `curated` in state-officeholders and list the holder there), when a district or statewide office has more holders today than seats (`over_seats`: Open States still lists someone who left beside their successor; a legislature office's seats are counted per district by the name Open States writes, from `seats_by_district` or else `seats`, and a person in a curated office today is not counted), or when a person's file breaks the model. Every problem in the state is listed in the run's error.
 
 A state whose file breaks a rule keeps the rows it had, the other states still load, and the run fails naming the field (`ValueError: offices.0.seats: Input should be greater than or equal to 1`). New data reaches the site with the next run and needs no deploy. A change to the file format reaches DoPolitics only when the pinned commit is moved forward in a pull request here; until then a state whose newest file needs the newer rules loads from the pinned commit instead (the commit comes from the installed package's `direct_url.json`), and a state that exists only under the newer rules is skipped, so a format change in state-officeholders can merge on its own. [docs/operations.md](docs/operations.md) has the steps for each.
+
+### Official source pages for office copy
+
+An office tile will explain what the office does and how it reaches you, in a few sentences Claude drafts and Joe reviews, the way bill summaries are made. Claude may write them only from the official pages the office cites in state-officeholders, so `ingest/office_sources.py` downloads those pages first and keeps their words. `migrations/versions/0022_office_source_pages_and_copy.py` adds `state_source_pages` (one row per address, since several offices can cite one constitution) and `state_office_copy` (the drafted sections, filled by a later step).
+
+```
+uv run --env-file .env python -m ingest.office_sources
+```
+
+1. Every page cited by a statewide office or a legislative chamber is fetched when it is new, could not be used last time, or is over 30 days old (`--all` fetches every page again).
+2. `robots.txt` is read once per site, and a page it disallows is never downloaded. A site whose `robots.txt` can't be read (no answer, a server error, a certificate that doesn't verify) is treated as disallowing everything, but its pages are stored as `failed` with the reason and tried again next run. Requests are paced a second apart, wait 20 seconds and get two tries, so one site that never answers costs under a minute.
+3. The body says what it is: a PDF starts with `%PDF-`. PDFs are read with [pypdf](https://pypdf.readthedocs.io/) (about a fifth of the links are PDFs, often a constitution or a code section), web pages with BeautifulSoup, keeping the page's words and dropping its scripts, menus, header and footer. A page inside one big `<form>`, as ASP.NET sites build them, keeps its words; only the form's controls are dropped.
+4. Each page is stored with a status (`ok`, `robots`, `failed`, `unsupported` or `empty`) and, when it can't be used, the reason. Under 200 characters is `empty`: a scanned PDF or a page built by JavaScript. The run ends with a list of those pages and the offices citing them, which goes to the research session to find a better official page. One bad page never fails the run.
+
+The job is not scheduled yet; it runs by hand while the drafting step is built.
 
 ## Photos
 
@@ -775,8 +790,9 @@ After that, `git commit` runs the checks first and stops if one fails, so a mist
 | [House Clerk](https://clerk.house.gov/) / [Senate.gov](https://www.senate.gov/) | Roll-call votes |
 | [state-officeholders](https://github.com/jrwiegsDev/state-officeholders) | Each state's elected offices, and the people in the ones Open States does not cover (public domain, hand-sourced) |
 | [Open States](https://github.com/openstates/people) | Sitting state legislators, governors and other statewide officials, with contacts (public domain) |
+| Official state pages each office cites (constitutions, statutes, office sites) | The words office copy is drafted from, downloaded only where `robots.txt` allows |
 
-The loaders download every source through `read_url()` in `ingest/fetch.py`, which tries a request up to four times when the failure is likely to pass: a dropped connection, a timeout, `429 Too Many Requests`, a `5xx` server error, or `403`, which Senate.gov sometimes returns for a file it serves a minute later. One attempt is the whole download: connecting, the status and headers, and reading the body to the end. A server that stalls or hangs up halfway through the body is tried again like one that never answered; on 2026-11-18 a Congress.gov answer stalled after its headers, when the body was still read outside the retry, and stopped the nightly bills run. It waits about 1, 2, then 4 seconds between tries, plus up to a second of random jitter. Any other status, such as `404`, fails at once. A caller can cap a download's size (`max_bytes`, which the photo loader sets to 1 MB): only one byte past the cap is read, and a larger body is refused without retrying. Each retry writes one warning line, so a run that recovered from failures can be told apart from one that was only slow:
+The loaders download every source through `read_url()` in `ingest/fetch.py`, which tries a request up to four times when the failure is likely to pass: a dropped connection, a timeout, `429 Too Many Requests`, a `5xx` server error, or `403`, which Senate.gov sometimes returns for a file it serves a minute later. One attempt is the whole download: connecting, the status and headers, and reading the body to the end. A server that stalls or hangs up halfway through the body is tried again like one that never answered; on 2026-11-18 a Congress.gov answer stalled after its headers, when the body was still read outside the retry, and stopped the nightly bills run. It waits about 1, 2, then 4 seconds between tries, plus up to a second of random jitter. Any other status, such as `404`, fails at once. A caller can ask for fewer tries (`attempts`): the office source pages job asks for two, since a page it misses waits for the next run. A caller can cap a download's size (`max_bytes`, which the photo loader sets to 1 MB): only one byte past the cap is read, and a larger body is refused without retrying. Every download trusts the same root certificates, Mozilla's list as [certifi](https://github.com/certifi/python-certifi) ships it, rather than the machine's own file: on 2026-12-05 the Mac's `/etc/ssl/cert.pem` lacked a root that Missouri's and Washington's legislature sites use, so the same page could load on one machine and not another. Hostnames and certificates are still checked; a site whose certificate can't be verified, such as ilga.gov, which leaves out its intermediate certificate, fails rather than being read unchecked. Each retry writes one warning line, so a run that recovered from failures can be told apart from one that was only slow:
 
 ```
 WARNING ingest.fetch: https://clerk.house.gov/evs/2026/roll249.xml failed with HTTP 503; trying again in 1.4 s (attempt 1 of 4)
