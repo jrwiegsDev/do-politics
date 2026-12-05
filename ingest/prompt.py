@@ -120,20 +120,19 @@ say what they leave out: your words have to stand on their own. Write \
 plain text with no headings, lists or markdown."""
 
 
-def writing_rules(policy: str) -> str:
-    """Return the policy's "How we write about a bill" section, heading included.
+def writing_rules(policy: str, heading: str = WRITING_RULES_HEADING) -> str:
+    """Return one section of the policy, heading included: by default "How we write about a bill".
 
     The section runs to the next heading of the same level, or to the end.
     A policy without that heading raises ValueError, so renaming it can never
-    quietly leave Claude without the rules.
+    quietly leave Claude without the rules. ingest.office_prompt reads the
+    office section the same way.
     """
     lines = policy.splitlines()
     try:
-        start = lines.index(WRITING_RULES_HEADING)
+        start = lines.index(heading)
     except ValueError:
-        raise ValueError(
-            f"{POLICY_FILE.name} has no {WRITING_RULES_HEADING!r} heading"
-        ) from None
+        raise ValueError(f"{POLICY_FILE.name} has no {heading!r} heading") from None
     end = next(
         (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")),
         len(lines),

@@ -318,10 +318,30 @@ uv run --env-file .env python -m ingest.office_sources
 
 1. Every page cited by a statewide office or a legislative chamber is fetched when it is new, could not be used last time, or is over 30 days old (`--all` fetches every page again).
 2. `robots.txt` is read once per site, and a page it disallows is never downloaded. A site whose `robots.txt` can't be read (no answer, a server error, a certificate that doesn't verify) is treated as disallowing everything, but its pages are stored as `failed` with the reason and tried again next run. Requests are paced a second apart, wait 20 seconds and get two tries, so one site that never answers costs under a minute.
-3. The body says what it is: a PDF starts with `%PDF-`. PDFs are read with [pypdf](https://pypdf.readthedocs.io/) (about a fifth of the links are PDFs, often a constitution or a code section), web pages with BeautifulSoup, keeping the page's words and dropping its scripts, menus, header and footer. A page inside one big `<form>`, as ASP.NET sites build them, keeps its words; only the form's controls are dropped.
+3. The body says what it is: a PDF starts with `%PDF-`. PDFs are read with [pypdf](https://pypdf.readthedocs.io/) (about a fifth of the links are PDFs, often a constitution or a code section), web pages with BeautifulSoup, keeping the page's words and dropping its scripts, menus, header and footer, and XML, such as Utah's statutes, with the standard library's ElementTree, one element to a line. A page inside one big `<form>`, as ASP.NET sites build them, keeps its words; only the form's controls are dropped.
 4. Each page is stored with a status (`ok`, `robots`, `failed`, `unsupported` or `empty`) and, when it can't be used, the reason. Under 200 characters is `empty`: a scanned PDF or a page built by JavaScript. The run ends with a list of those pages and the offices citing them, which goes to the research session to find a better official page. One bad page never fails the run.
 
-The job is not scheduled yet; it runs by hand while the drafting step is built.
+The job is not scheduled yet; it runs by hand.
+
+### Office copy
+
+`ingest/office_copy.py` has Claude write each statewide office's and chamber's two sections, "What this office does" and "How this reaches you", from those stored pages, and stores them in `state_office_copy` for review, the way bill summaries are made:
+
+```
+uv run --env-file .env python -m ingest.office_copy estimate
+uv run --env-file .env python -m ingest.office_copy sample --office IL/comptroller --budget 1
+uv run --env-file .env python -m ingest.office_copy submit --budget 15
+uv run --env-file .env python -m ingest.office_copy collect msgbatch_...
+uv run --env-file .env python -m ingest.office_copy review
+```
+
+1. Each office's text is built from its readable pages: a page of up to 8,000 characters goes in whole, and from a longer one, such as a whole constitution, only the lines that name the office (its title, what the title is of, its slug as words, and for a chamber words like "House of Representatives"; "lieutenant-governor" matches too), with two lines before and six after, `[...]` marking what was left out. Short pages come first, and an office gets at most 40,000 characters. `sources_hash` is the SHA-256 of that text.
+2. An office is due when nothing has been written from its current text by this prompt and model, and nothing approved stands for that text; named with `--office`, it is written again on purpose. New page text makes it due again.
+3. The instructions (`ingest/office_prompt.py`) are a task plus the "How we write about an office" section of the [editorial policy](docs/editorial-policy.md), word for word; editing that section gives a new prompt version without touching the bill prompt. The answer is JSON with the two sections.
+4. `estimate` counts tokens (free) and prints the most a run could cost; `sample` sends one at a time and prints each answer; `submit` sends a batch at half price and `collect` stores it, skipping any office whose text changed since it was sent. Both refuse to send when the most it could cost is over `--budget`. Prices, the model (Claude Opus 5.5) and the budget code are the bill summaries'.
+5. `review` shows each draft with the pages it came from (`v` prints the text it was written from) to approve or reject, each with an optional note.
+
+The site will show an approved office's two sections, and a draft's "What this office does" marked as not yet reviewed; "How this reaches you" appears only once approved.
 
 ## Photos
 
