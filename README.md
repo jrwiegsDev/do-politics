@@ -607,7 +607,7 @@ The summary's original HTML is never sent, and three things keep it that way: th
 
 ## Web app
 
-The pages are built on the server by the same FastAPI app that serves the API, so there is one service to run and deploy. `app/pages.py` holds the routes, `app/templates/` the [Jinja2](https://jinja.palletsprojects.com/) templates, and `app/static/` the stylesheet and a pinned copy of [HTMX](https://htmx.org/) 4.0.0.
+The pages are built on the server by the same FastAPI app that serves the API, so there is one service to run and deploy. `app/pages.py` holds the routes, `app/templates/` the [Jinja2](https://jinja.palletsprojects.com/) templates, and `app/static/` the stylesheet and a pinned copy of [HTMX](https://htmx.org/) 4.0.0. While it swaps a tile, HTMX 4 copies each old element's attributes onto the new element with the same id, then puts the new ones back; a `<meta name="htmx-config">` tag in `base.html` adds `style` to its `morphIgnore` list, so a style left on an input (by a browser extension, say) is never copied with `setAttribute`, which the Content-Security-Policy refuses. `tests/e2e/test_csp_in_browser.py` checks it.
 
 | Method | Path | Returns |
 |---|---|---|
