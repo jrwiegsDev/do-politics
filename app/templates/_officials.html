@@ -74,6 +74,21 @@
       {% endfor %}
     </ul>
     {% endif %}
+    {# Elected statewide; each body folded to one line, since a court can have
+       nine members. A fold opens with a click and needs no script. #}
+    {% if state_officials.courts_and_commissions %}
+    <h3>Courts and commissions</h3>
+    {% for body in state_officials.courts_and_commissions %}
+    <details class="fold body-fold">
+      <summary>{{ body.name }}, {{ body | members }}</summary>
+      <ul>
+        {% for holder in body.holders %}
+        {{ state_official(holder) }}
+        {% endfor %}
+      </ul>
+    </details>
+    {% endfor %}
+    {% endif %}
   {% endif %}
 </div>
 
