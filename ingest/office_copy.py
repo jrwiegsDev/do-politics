@@ -10,6 +10,7 @@ Usage:
     uv run --env-file .env python -m ingest.office_copy submit --budget 15
     uv run --env-file .env python -m ingest.office_copy collect msgbatch_...
     uv run --env-file .env python -m ingest.office_copy review
+    uv run --env-file .env python -m ingest.office_copy revise --budget 1
 
 estimate counts tokens, which is free, and prints the most the requests could
 cost. sample sends requests one at a time, for tuning the prompt; submit
@@ -28,7 +29,14 @@ office is written again only when its words change, or for a new prompt or
 model, never twice from the same words.
 
 review shows each draft with the pages it came from, to approve or reject,
-each with an optional note. The site shows an approved office's two
+each with an optional note, and revise rewrites to those notes as the bill
+summaries' revise does: an approved description with a note gets a revision
+changing only what the note asks (the approved text stays live until the
+revision is approved); a rejected draft, when nothing else stands for the
+office, is redrafted from its pages with the rejected text and its note; a
+rejected revision with a note gets another try at revising the approved text,
+and without one the approved text stays. Each rewrite points back to the row
+it answers, which is rewritten once. The site shows an approved office's two
 sections, and a draft's "What this office does" marked as not yet reviewed;
 "How this reaches you" waits for approval, and a rejected one is never shown.
 """
@@ -43,7 +51,16 @@ import anthropic
 from psycopg.rows import dict_row
 
 from ingest.db import connect
-from ingest.office_prompt import PROMPT_VERSION, SYSTEM_PROMPT
+from ingest.office_prompt import (
+    PROMPT_VERSION,
+    REDRAFT_PROMPT_VERSION,
+    REDRAFT_SYSTEM_PROMPT,
+    RETRY_PROMPT_VERSION,
+    RETRY_SYSTEM_PROMPT,
+    REVISION_PROMPT_VERSION,
+    REVISION_SYSTEM_PROMPT,
+    SYSTEM_PROMPT,
+)
 from ingest.runs import record_run
 from ingest.summaries import (
     DEFAULT_MODEL,
@@ -53,6 +70,8 @@ from ingest.summaries import (
     OverBudget,
     actual_cost,
     check_budget,
+    local_time,
+    marked_changes,
     measure,
     worst_case_cost,
 )
@@ -137,29 +156,123 @@ FROM state_office_copy
 WHERE revised_from IS NULL;
 """
 
-# With no conflict target, DO NOTHING covers both unique indexes.
+# With no conflict target, DO NOTHING covers both unique indexes: one
+# original per office, text, prompt and model, and one rewrite per row.
 INSERT_SQL = """
 INSERT INTO state_office_copy (
     office_id, sources_hash, source_urls, what_it_does, how_it_reaches_you,
-    model, prompt_version, input_tokens, output_tokens, cost_usd
+    model, prompt_version, input_tokens, output_tokens, cost_usd, revised_from
 )
 VALUES (
     %(office_id)s, %(sources_hash)s, %(source_urls)s, %(what_it_does)s,
     %(how_it_reaches_you)s, %(model)s, %(prompt_version)s, %(input_tokens)s,
-    %(output_tokens)s, %(cost_usd)s
+    %(output_tokens)s, %(cost_usd)s, %(revised_from)s
 )
 ON CONFLICT DO NOTHING;
 """
 
+# An approved description with a note is live as it is, and the note says
+# what to change. It is due for a revision until it has one, whatever that
+# revision's fate, so a rejected revision is not tried again every run.
+REVISIONS_DUE_SQL = """
+SELECT 'revision' AS kind, p.id AS revised_from, p.office_id,
+       p.what_it_does, p.how_it_reaches_you, p.review_note,
+       NULL::text AS rejected_what, NULL::text AS rejected_how,
+       NULL::text AS rejection_note
+FROM state_office_copy AS p
+WHERE p.status = 'approved'
+  AND p.review_note IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM state_office_copy AS c WHERE c.revised_from = p.id)
+ORDER BY p.reviewed_at;
+"""
+
+# An office's newest decision is the one a rewrite answers, so only its newest
+# rejection counts.
+NEWEST_REJECTION_CTE = """
+WITH newest_rejection AS (
+    SELECT DISTINCT ON (office_id) *
+    FROM state_office_copy
+    WHERE status = 'rejected'
+    ORDER BY office_id, reviewed_at DESC, id DESC
+)
+"""
+
+# A rejected revision with a note asks for another try at the approved text
+# that is live (the newest approved row), when that text is older than the
+# rejected revision and no draft is waiting. Without a note, the approved
+# text stays as it is.
+RETRIES_DUE_SQL = (
+    NEWEST_REJECTION_CTE
+    + """
+SELECT 'retry' AS kind, r.id AS revised_from, a.office_id,
+       a.what_it_does, a.how_it_reaches_you, a.review_note,
+       r.what_it_does AS rejected_what, r.how_it_reaches_you AS rejected_how,
+       r.review_note AS rejection_note
+FROM newest_rejection AS r
+JOIN LATERAL (
+    SELECT *
+    FROM state_office_copy
+    WHERE office_id = r.office_id AND status = 'approved'
+    ORDER BY generated_at DESC, id DESC
+    LIMIT 1
+) AS a ON true
+WHERE r.revised_from IS NOT NULL
+  AND r.review_note IS NOT NULL
+  AND (r.generated_at, r.id) > (a.generated_at, a.id)
+  AND NOT EXISTS (SELECT 1 FROM state_office_copy AS c WHERE c.revised_from = r.id)
+  AND NOT EXISTS (
+      SELECT 1 FROM state_office_copy AS d
+      WHERE d.office_id = r.office_id AND d.status = 'draft'
+  )
+ORDER BY r.reviewed_at;
+"""
+)
+
+# A rejected row is redrafted when nothing else stands for its office: no
+# approved text and no draft waiting. The redraft points back to it.
+REDRAFTS_DUE_SQL = (
+    NEWEST_REJECTION_CTE
+    + """
+SELECT 'redraft' AS kind, r.id AS revised_from, r.office_id,
+       NULL::text AS what_it_does, NULL::text AS how_it_reaches_you,
+       NULL::text AS review_note,
+       r.what_it_does AS rejected_what, r.how_it_reaches_you AS rejected_how,
+       r.review_note AS rejection_note
+FROM newest_rejection AS r
+WHERE NOT EXISTS (SELECT 1 FROM state_office_copy AS c WHERE c.revised_from = r.id)
+  AND NOT EXISTS (
+      SELECT 1 FROM state_office_copy AS o
+      WHERE o.office_id = r.office_id AND o.status IN ('approved', 'draft')
+  )
+ORDER BY r.reviewed_at;
+"""
+)
+
+# Rewrites come first, each with the row it answers (its parent) and the
+# approved text live on the site, if any.
 DRAFTS_SQL = """
 SELECT copy.id, copy.office_id, copy.what_it_does, copy.how_it_reaches_you,
        copy.model, copy.cost_usd, copy.source_urls, copy.review_note,
+       copy.revised_from,
+       parent.status AS parent_status, parent.what_it_does AS parent_what,
+       parent.how_it_reaches_you AS parent_how, parent.review_note AS parent_note,
+       parent.reviewed_at AS parent_reviewed_at,
+       live.what_it_does AS live_what, live.how_it_reaches_you AS live_how,
+       live.review_note AS live_note,
        state.name AS state_name, office.title
 FROM state_office_copy AS copy
 JOIN state_offices AS office ON office.id = copy.office_id
 JOIN states AS state ON state.fips = office.state_fips
+LEFT JOIN state_office_copy AS parent ON parent.id = copy.revised_from
+LEFT JOIN LATERAL (
+    SELECT what_it_does, how_it_reaches_you, review_note
+    FROM state_office_copy
+    WHERE office_id = copy.office_id AND status = 'approved'
+    ORDER BY generated_at DESC, id DESC
+    LIMIT 1
+) AS live ON true
 WHERE copy.status = 'draft'
-ORDER BY state.postal, office.slug, copy.generated_at;
+ORDER BY copy.revised_from IS NULL, state.postal, office.slug, copy.generated_at;
 """
 
 # Keeps the earlier note when no new one is given.
@@ -382,11 +495,18 @@ def read_answer(message) -> dict | None:
     }
 
 
-def store(conn, office: dict, prompt_version: str, message, cost: Decimal) -> bool:
+def store(
+    conn,
+    office: dict,
+    prompt_version: str,
+    message,
+    cost: Decimal,
+    revised_from: int | None = None,
+) -> bool:
     """Store one answer as a draft, and return whether a new row was written.
 
-    Nothing is stored for an answer that was cut short or declined, or one
-    already stored for the same words, prompt and model.
+    revised_from is the row a rewrite answers. Nothing is stored for an
+    answer that was cut short or declined, or one already stored.
     """
     answer = read_answer(message)
     if answer is None:
@@ -403,6 +523,7 @@ def store(conn, office: dict, prompt_version: str, message, cost: Decimal) -> bo
             "input_tokens": message.usage.input_tokens,
             "output_tokens": message.usage.output_tokens,
             "cost_usd": cost,
+            "revised_from": revised_from,
         },
     )
     return inserted.rowcount == 1
@@ -504,6 +625,144 @@ def collect(conn, client, batch_id: str) -> Decimal | None:
     return spent
 
 
+def rewrites_due(conn, limit: int | None = None) -> list[dict]:
+    """Return the rewrites due, oldest decision first, each with its office's text.
+
+    Revisions of approved text with a note, then other tries at a rejected
+    revision, then redrafts of rejected drafts. An office with no readable
+    page now is left out.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        rows = [
+            *cur.execute(REVISIONS_DUE_SQL).fetchall(),
+            *cur.execute(RETRIES_DUE_SQL).fetchall(),
+            *cur.execute(REDRAFTS_DUE_SQL).fetchall(),
+        ]
+    due = []
+    for row in rows:
+        found = find_offices(conn, office_id=row["office_id"])
+        office = with_sources(conn, found[0]) if found else None
+        if office is not None:
+            due.append(office | row)
+    return due[:limit]
+
+
+# The instructions each kind of rewrite is written under, and their version.
+REWRITE_PROMPTS = {
+    "revision": (REVISION_SYSTEM_PROMPT, REVISION_PROMPT_VERSION),
+    "retry": (RETRY_SYSTEM_PROMPT, RETRY_PROMPT_VERSION),
+    "redraft": (REDRAFT_SYSTEM_PROMPT, REDRAFT_PROMPT_VERSION),
+}
+
+
+def texts(what: str, how: str) -> str:
+    """Return the two texts as the JSON Claude answers in, for quoting back to it."""
+    return json.dumps({"what_it_does": what, "how_it_reaches_you": how}, indent=2)
+
+
+def rewrite_params(row: dict, model: str) -> dict:
+    """Return the request for one rewrite, given what it answers.
+
+    A revision gets the approved text and its note; another try gets those
+    plus the rejected revision and the note on it; a redraft gets the
+    rejected text and its note, if any.
+    """
+    content = user_message(row)
+    if row["kind"] != "redraft":
+        approved = texts(row["what_it_does"], row["how_it_reaches_you"])
+        content += (
+            f"\n\n<approved_text>\n{approved}\n</approved_text>\n"
+            f"\n<editor_note>\n{row['review_note']}\n</editor_note>"
+        )
+    if row["kind"] != "revision":
+        rejected = texts(row["rejected_what"], row["rejected_how"])
+        content += f"\n\n<rejected_text>\n{rejected}\n</rejected_text>"
+        if row["rejection_note"]:
+            content += (
+                f"\n\n<rejection_note>\n{row['rejection_note']}\n</rejection_note>"
+            )
+    system, _ = REWRITE_PROMPTS[row["kind"]]
+    return request_params(row, model) | {
+        "system": system,
+        "messages": [{"role": "user", "content": content}],
+    }
+
+
+def revise(conn, client, rows: list[dict], model: str, budget: float) -> Decimal:
+    """Write each rewrite that is due, one at a time, storing each as a draft that points back.
+
+    Nothing is sent if they could cost more than budget. Returns what the
+    requests cost.
+    """
+    if model not in PRICES:
+        raise ValueError(f"No price is known for {model}.")
+    requests = [rewrite_params(row, model) for row in rows]
+    tokens = measure(client, requests, model)
+    check_budget(tokens, model, batch=False, budget=budget)
+    spent = Decimal(0)
+    with record_run(conn, JOB, f"{model} rewrites") as run:
+        for row, request in zip(rows, requests, strict=True):
+            message = client.messages.create(**request)
+            cost = actual_cost(message.usage, model, batch=False)
+            spent += cost
+            _, prompt_version = REWRITE_PROMPTS[row["kind"]]
+            run.rows_loaded += store(
+                conn, row, prompt_version, message, cost, row["revised_from"]
+            )
+            run.commit(conn)
+            print(f"{row['postal']}/{row['slug']}, {row['kind']}: ${cost:.4f}")
+            answer = read_answer(message)
+            if answer is None:
+                print(f"  Not stored: the answer ended with {message.stop_reason}.")
+            elif row["kind"] == "redraft":
+                show(answer)
+            else:
+                show_changes(row["what_it_does"], row["how_it_reaches_you"], answer)
+    print(f"Spent ${spent:.4f}.")
+    return spent
+
+
+def show_changes(old_what: str, old_how: str, new: dict) -> None:
+    """Print new texts with what changed from the old ones marked."""
+    print("\nChanges marked [-removed-] {+added+}:")
+    print(f"\nWhat this office does:\n{marked_changes(old_what, new['what_it_does'])}")
+    print(
+        "\nHow this reaches you:\n"
+        f"{marked_changes(old_how, new['how_it_reaches_you'])}\n",
+        flush=True,
+    )
+
+
+def rewrite_kind(draft: dict) -> str | None:
+    """Return what a draft rewrites: a revision, another try at one, a redraft, or None."""
+    if draft["revised_from"] is None:
+        return None
+    if draft["parent_status"] == "approved":
+        return "revision"
+    return "retry" if draft["live_what"] is not None else "redraft"
+
+
+def show_rewrite(draft: dict, kind: str) -> None:
+    """Print a rewrite under the decision and note it answers."""
+    decided = local_time(draft["parent_reviewed_at"])
+    if kind == "revision":
+        print(f'Revision. Approved {decided}, with note: "{draft["parent_note"]}"')
+        show_changes(draft["parent_what"], draft["parent_how"], draft)
+    elif kind == "retry":
+        print(
+            f'Another try at a revision. The note on the approved text: "{draft["live_note"]}"'
+        )
+        print(
+            f'The last try was rejected {decided}, with note: "{draft["parent_note"]}"'
+        )
+        show_changes(draft["live_what"], draft["live_how"], draft)
+    else:
+        note = draft["parent_note"]
+        why = f'with note: "{note}"' if note else "with no note"
+        print(f"Redraft. The last draft was rejected {decided}, {why}")
+        show(draft)
+
+
 CHOICES = "[a]pprove, [r]eject, [v]iew sources, [s]kip, [q]uit"
 
 
@@ -523,7 +782,11 @@ def review(conn, ask=input) -> int:
         print(f"Written by {draft['model']} for ${draft['cost_usd']:.4f} from:")
         for url in draft["source_urls"]:
             print(f"  {url}")
-        show(draft)
+        kind = rewrite_kind(draft)
+        if kind is None:
+            show(draft)
+        else:
+            show_rewrite(draft, kind)
         if draft["review_note"]:
             print(f"Earlier note: {draft['review_note']}")
 
@@ -588,6 +851,18 @@ def main() -> None:
     collect_command = commands.add_parser("collect")
     collect_command.add_argument("batch_id")
     commands.add_parser("review")
+    revise_command = commands.add_parser("revise")
+    revise_command.add_argument(
+        "--model", choices=sorted(PRICES), default=DEFAULT_MODEL
+    )
+    revise_command.add_argument("--limit", type=int, help="stop after this many")
+    revise_command.add_argument(
+        "--budget",
+        type=float,
+        default=DEFAULT_BUDGET,
+        help=f"refuse if the most it could cost is over this, in dollars "
+        f"(default {DEFAULT_BUDGET})",
+    )
     args = parser.parse_args()
 
     with connect() as conn:
@@ -598,6 +873,23 @@ def main() -> None:
         client = anthropic.Anthropic()
         if args.command == "collect":
             collect(conn, client, args.batch_id)
+            return
+        if args.command == "revise":
+            rows = rewrites_due(conn, args.limit)
+            if not rows:
+                print(
+                    "No approved description with a note, and no rejected one, is waiting."
+                )
+                return
+            print(
+                f"Prompt versions: revision {REVISION_PROMPT_VERSION}, "
+                f"another try {RETRY_PROMPT_VERSION}, redraft {REDRAFT_PROMPT_VERSION}; "
+                f"model {args.model}."
+            )
+            try:
+                revise(conn, client, rows, args.model, args.budget)
+            except OverBudget as exc:
+                raise SystemExit(str(exc)) from None
             return
 
         offices = offices_to_write(
