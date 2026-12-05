@@ -34,7 +34,7 @@ from app.pay import (
 )
 from app.search import MAX_LENGTH, read_search
 from app.service import service_lines
-from app.state_officials import find_state_official, source_links
+from app.state_officials import find_state_official, members, source_links
 from app.usage import count_bill_view, count_lookup, count_search
 from app.votes import find_attendance, find_policy_areas, find_recent_votes
 from ingest.congress import bill_label, ordinal, today_in_washington
@@ -101,6 +101,7 @@ templates.env.filters["vote_date"] = vote_date
 templates.env.filters["bill_label"] = bill_label
 templates.env.filters["dollars"] = dollars
 templates.env.filters["ordinal"] = ordinal
+templates.env.filters["members"] = members
 # Templates link static files as {{ "style.css" | static_url }}.
 templates.env.filters["static_url"] = static_url_filter
 

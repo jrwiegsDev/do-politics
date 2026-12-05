@@ -1944,6 +1944,28 @@ def test_more_bills_for_a_topic_keep_the_topic(client, conn):
     assert "q=&amp;topic=Health&amp;offset=20" in rows
 
 
+def test_courts_and_commissions_fold_each_body_to_one_line(client, conn, monkeypatch):
+    court = add_state_office(
+        conn,
+        "supreme-court",
+        "Justice of the Supreme Court",
+        "court",
+        ballot="nonpartisan",
+    )
+    add_state_official(conn, court, "Sam Justice", party=None)
+    add_state_official(conn, court, "Ash Justice", party=None)
+    geocode_to(monkeypatch, CAPITOL)
+
+    html = " ".join(client.post("/tiles/officials", data=ADDRESS).text.split())
+
+    assert "<h3>Courts and commissions</h3>" in html
+    assert (
+        '<details class="fold body-fold"> <summary>Supreme Court, 2 justices</summary>'
+        in html
+    )
+    assert html.index("Courts and commissions") < html.index("Ash Justice")
+
+
 # The office tile: a state official's tile, opened from the officials tile.
 
 

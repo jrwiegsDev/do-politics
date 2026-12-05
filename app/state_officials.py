@@ -20,18 +20,22 @@ SELECT EXISTS (
 """
 
 # A legislator is found when one of their district codes is the point's
-# district in their own chamber. A statewide official is found for everyone
-# in the state. An office with nobody serving today has no rows to join, so
-# it is left out: that is a gap in our data, not a vacancy.
+# district in their own chamber. A statewide official, and a commission or
+# court elected statewide, is found for everyone in the state; one elected by
+# district waits for its map (DP-12, DP-13), never shown with every district's
+# members as a stand-in (Joe, 2026-12-05). An office with nobody serving
+# today has no rows to join, so it is left out: that is a gap in our data,
+# not a vacancy.
 FIND_STATE_OFFICIALS_SQL = """
 SELECT office.category, office.title, office.ballot, holder.person_id, holder.name,
-       holder.party, holder.seat_label
+       holder.party, holder.seat_label, office.id AS office_id, office.slug
 FROM state_offices AS office
 JOIN state_officials AS holder ON holder.office_id = office.id
 WHERE office.state_fips = %(state_fips)s
   AND holder.terms @> %(on_date)s::date
   AND (
       office.category = 'statewide'
+      OR (office.category IN ('commission', 'court') AND office.district_chamber IS NULL)
       OR (
           office.category = 'legislature'
           AND EXISTS (
@@ -45,7 +49,10 @@ WHERE office.state_fips = %(state_fips)s
   )
 ORDER BY
     CASE office.district_chamber WHEN 'upper' THEN 1 WHEN 'lower' THEN 2 ELSE 3 END,
+    -- Commissions before courts: they set the rates on the reader's bills.
+    CASE office.category WHEN 'statewide' THEN 1 WHEN 'commission' THEN 2 ELSE 3 END,
     CASE office.slug
+        WHEN 'supreme-court' THEN 1
         WHEN 'governor' THEN 1
         WHEN 'lieutenant-governor' THEN 2
         WHEN 'attorney-general' THEN 3
@@ -130,7 +137,9 @@ def find_state_officials(
 
     None means this state's offices are not loaded yet. Otherwise a dict of
     "legislature" and "statewide" lists, each holder a dict of category,
-    title, ballot, person_id, name, party and seat_label.
+    title, ballot, person_id, name, party and seat_label, and
+    "courts_and_commissions": each commission or court elected statewide, as
+    a dict of its name, category and holders, commissions first.
     """
     params = {
         "state_fips": state_fips,
@@ -144,10 +153,50 @@ def find_state_officials(
             return None
         rows = cur.execute(FIND_STATE_OFFICIALS_SQL, params).fetchall()
 
+    bodies: dict[int, dict] = {}
+    for row in rows:
+        if row["category"] in ("commission", "court"):
+            body = bodies.setdefault(
+                row["office_id"],
+                {
+                    "name": body_name(row["slug"]),
+                    "category": row["category"],
+                    "holders": [],
+                },
+            )
+            body["holders"].append(row)
+    for row in rows:
+        del row["office_id"], row["slug"]
     return {
         "legislature": [row for row in rows if row["category"] == "legislature"],
         "statewide": [row for row in rows if row["category"] == "statewide"],
+        "courts_and_commissions": list(bodies.values()),
     }
+
+
+# Words a body's name keeps in lower case: "Court of Criminal Appeals".
+MINOR_WORDS = {"of", "the", "and", "for"}
+
+
+def body_name(slug: str) -> str:
+    """Name a commission or court from its slug: "court-of-criminal-appeals" -> "Court of Criminal Appeals"."""
+    words = slug.split("-")
+    return " ".join(
+        word if position and word in MINOR_WORDS else word.capitalize()
+        for position, word in enumerate(words)
+    )
+
+
+def members(body: dict) -> str:
+    """Say how many sit on a body today: "7 justices", "1 commissioner", "9 judges"."""
+    count = len(body["holders"])
+    if body["category"] == "commission":
+        noun = "commissioner"
+    elif body["holders"][0]["title"].startswith("Judge"):
+        noun = "judge"
+    else:
+        noun = "justice"
+    return f"{count} {noun}" + ("" if count == 1 else "s")
 
 
 # The description an office tile shows: the newest approved row, else the

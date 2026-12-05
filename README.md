@@ -316,7 +316,7 @@ An office tile will explain what the office does and how it reaches you, in a fe
 uv run --env-file .env python -m ingest.office_sources
 ```
 
-1. Every page cited by a statewide office or a legislative chamber is fetched when it is new, could not be used last time, or is over 30 days old (`--all` fetches every page again).
+1. Every page cited by a statewide office, a legislative chamber, a commission or a court is fetched when it is new, could not be used last time, or is over 30 days old (`--all` fetches every page again).
 2. Every `robots.txt` the run needs is read first, once per site, and a page it closes is never downloaded (status `robots`, with the reason). The words go to Claude, so a page is closed when `robots.txt` disallows it for DoPolitics, `Claude-User` or `Claude-Web`, or blocks `ChatGPT-User` or `Perplexity-User` from the whole site, the rule the research session follows. A `robots.txt` answering 401 or 403 closes its host (as Python's own `robotparser` takes it). When a group naming one of those AI agents bars the whole site, every host run by the same organization is closed too; any other refusal (a 401 or 403, `User-agent: *`) closes only its own host. The same organization means hosts under the same domain (`criminalcourt.knoxcounty.org` when `www.knoxcounty.org` is closed), or, on a state's shared portal domain such as `texas.gov`, `ca.gov` or `state.ia.us`, hosts under the same agency's name (`lrl.texas.gov` closes `www.lrl.texas.gov` but not `sos.texas.gov`). So each cited host's organization is checked too, even when nothing there is cited. A page that redirects to a closed host is closed. A site whose `robots.txt` can't be read (no answer, a server error, a certificate that doesn't verify) is treated as disallowing everything, but its pages are stored as `failed` with the reason and tried again next run. Requests are paced a second apart, wait 20 seconds and get two tries, so one site that never answers costs under a minute.
 3. The body says what it is: a PDF starts with `%PDF-`. PDFs are read with [pypdf](https://pypdf.readthedocs.io/) (about a fifth of the links are PDFs, often a constitution or a code section), web pages with BeautifulSoup, keeping the page's words and dropping its scripts, menus, header and footer, and XML, such as Utah's statutes, with the standard library's ElementTree, one element to a line. A page inside one big `<form>`, as ASP.NET sites build them, keeps its words; only the form's controls are dropped.
 4. Each page is stored with a status (`ok`, `robots`, `failed`, `unsupported` or `empty`) and, when it can't be used, the reason. Under 200 characters is `empty`: a scanned PDF or a page built by JavaScript. The run ends with a list of those pages and the offices citing them, which goes to the research session to find a better official page. One bad page never fails the run.
@@ -325,7 +325,7 @@ The job is not scheduled yet; it runs by hand.
 
 ### Office copy
 
-`ingest/office_copy.py` has Claude write each statewide office's and chamber's two sections, "What this office does" and "How this reaches you", from those stored pages, and stores them in `state_office_copy` for review, the way bill summaries are made:
+`ingest/office_copy.py` has Claude write the two sections of each statewide office, legislative chamber, commission and court (elected boards wait for DP-14), "What this office does" and "How this reaches you", from those stored pages, and stores them in `state_office_copy` for review, the way bill summaries are made:
 
 ```
 uv run --env-file .env python -m ingest.office_copy estimate
@@ -527,6 +527,11 @@ The address is four fields, not one line, so nobody has to guess where the comma
     ],
     "statewide": [
       {"category": "statewide", "title": "Governor", "ballot": "party-nominated", "person_id": "...", "name": "...", "party": "...", "seat_label": null}
+    ],
+    "courts_and_commissions": [
+      {"name": "Supreme Court", "category": "court", "holders": [
+        {"category": "court", "title": "Justice of the Supreme Court", "ballot": "nonpartisan", "person_id": "...", "name": "...", "party": null, "seat_label": "Seat A"}
+      ]}
     ]
   }
 }
@@ -536,7 +541,7 @@ Each senator and the representative also carry `has_photo` and `photo_credit`. W
 
 `state_districts` lists the state legislative districts that contain the address, state senate (`upper`) first, then state house (`lower`). It is a list rather than one entry per chamber because a state house can place one address in two districts (New Hampshire's floterial districts overlap its other districts), and Nebraska's single chamber gives only an `upper` entry.
 
-`state_officials` holds who sits in those districts (`legislature`, state senate first) and who holds the offices elected statewide (`statewide`: governor, lieutenant governor, attorney general and secretary of state first, then the rest by title). It is `null` while the address's state has no offices loaded yet. Only holders serving that day are listed (a holder-elect from the day their term begins). An office whose holder hasn't been loaded yet is left out rather than shown as vacant. `person_id` is the person's id in Open States or state-officeholders (the office tile's address uses it), `ballot` says how the seat is filled (party-nominated, top-two, top-four, majority-top-two or nonpartisan), `party` is `null` on a nonpartisan office and also when a partisan office's holder has no party on record (a curated holder whose official page names none), and `seat_label` names the seat when a district has more than one, as in North Dakota's subdistricts.
+`state_officials` holds who sits in those districts (`legislature`, state senate first) and who holds the offices elected statewide (`statewide`: governor, lieutenant governor, attorney general and secretary of state first, then the rest by title). `courts_and_commissions` lists each commission and court elected statewide, commissions first (they set utility rates), then the highest court and the rest, each with its `name` (from its slug: "Court of Criminal Appeals"), `category` and `holders`; one elected by district (Illinois's Supreme Court, Louisiana's Public Service Commission) is left out until its district map is loaded, never shown with every district's members as a stand-in. It is `null` while the address's state has no offices loaded yet. Only holders serving that day are listed (a holder-elect from the day their term begins). An office whose holder hasn't been loaded yet is left out rather than shown as vacant. `person_id` is the person's id in Open States or state-officeholders (the office tile's address uses it), `ballot` says how the seat is filled (party-nominated, top-two, top-four, majority-top-two or nonpartisan), `party` is `null` on a nonpartisan office and also when a partisan office's holder has no party on record (a curated holder whose official page names none), and `seat_label` names the seat when a district has more than one, as in North Dakota's subdistricts.
 
 A request runs five steps: `geocode` in `app/geocoder.py` asks the Census Geocoder for the address's coordinates, `find_district` finds the congressional district containing that point, `find_officials` returns who holds its seats, `find_state_districts` (also in `app/districts.py`) finds the state districts, and `find_state_officials` in `app/state_officials.py` returns who holds those seats and the statewide offices. `lookup` in `app/lookup.py` joins the last four.
 
@@ -652,7 +657,7 @@ The pages are built on the server by the same FastAPI app that serves the API, s
 | `GET` | `/` | The whole page: a greeting and the address form |
 | `GET` | `/privacy` | The privacy policy |
 | `GET` | `/terms` | The terms of use |
-| `POST` | `/tiles/officials` | The officials tile for an address, as a piece of HTML: In Congress, then Your state legislature (with the state district names) and Statewide, each section left out when nobody is in it |
+| `POST` | `/tiles/officials` | The officials tile for an address, as a piece of HTML: In Congress, then Your state legislature (with the state district names), Statewide, and Courts and commissions (each body folded to one line, such as "Supreme Court, 7 justices"), each section left out when nobody is in it |
 | `GET` | `/tiles/clear` | Empty officials, member and bill tiles, for the address form's Clear button |
 | `GET` | `/tiles/bills/clear` | An empty Bill Search results list and bill tile, for Bill Search's Clear button |
 | `GET` | `/tiles/members/{bioguide_id}` | The member tile: contact details, attendance, a search box, a topic filter and the member's recent votes |

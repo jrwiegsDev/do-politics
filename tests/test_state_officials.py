@@ -4,6 +4,7 @@ from datetime import date
 from unittest.mock import ANY
 from uuid import uuid4
 
+import pytest
 from helpers import (
     REP_13,
     SENATOR_A,
@@ -18,7 +19,12 @@ from helpers import (
 )
 
 from app.lookup import lookup
-from app.state_officials import find_state_official, find_state_officials, source_links
+from app.state_officials import (
+    find_state_official,
+    find_state_officials,
+    members,
+    source_links,
+)
 
 CAPITOL_DISTRICTS = [
     {"chamber": "upper", "code": "048", "name": "State Senate District 48"},
@@ -172,18 +178,92 @@ def test_offices_loaded_but_none_held_still_count_as_loaded(conn):
     assert find_state_officials(conn, "17", CAPITOL_DISTRICTS) == {
         "legislature": [],
         "statewide": [],
+        "courts_and_commissions": [],
     }
 
 
-def test_commissions_and_courts_are_not_shown_yet(conn):
+def test_a_court_elected_statewide_is_one_body_with_its_justices(conn):
     court = add_state_office(
-        conn, "supreme-court", "Justice of the Supreme Court", "court"
+        conn,
+        "supreme-court",
+        "Justice of the Supreme Court",
+        "court",
+        ballot="nonpartisan",
     )
-    add_state_official(conn, court, "Sam Justice", party=None)
+    add_state_official(conn, court, "Sam Justice", party=None, seat_label="Seat B")
+    add_state_official(conn, court, "Ash Justice", party=None, seat_label="Seat A")
 
     found = loaded_officials(conn)
 
-    assert found == {"legislature": [], "statewide": []}
+    assert found["statewide"] == []
+    [body] = found["courts_and_commissions"]
+    assert body["name"] == "Supreme Court"
+    assert body["category"] == "court"
+    assert [holder["name"] for holder in body["holders"]] == [
+        "Ash Justice",
+        "Sam Justice",
+    ]
+    # The same holder fields as the other sections, nothing internal.
+    assert set(body["holders"][0]) == {
+        "category",
+        "title",
+        "ballot",
+        "person_id",
+        "name",
+        "party",
+        "seat_label",
+    }
+
+
+def test_a_court_elected_by_district_waits_for_its_map(conn):
+    # Joe, 2026-12-05: never every district's members as a stand-in.
+    court = add_state_office(
+        conn,
+        "supreme-court",
+        "Justice of the Supreme Court",
+        "court",
+        district_chamber="supreme-court",
+    )
+    add_state_official(conn, court, "Sam Justice", party=None, district_codes=["1"])
+
+    assert loaded_officials(conn)["courts_and_commissions"] == []
+
+
+def test_commissions_come_before_courts_and_the_highest_court_first(conn):
+    for slug, title, category in [
+        ("supreme-court", "Justice of the Supreme Court", "court"),
+        (
+            "court-of-criminal-appeals",
+            "Judge of the Court of Criminal Appeals",
+            "court",
+        ),
+        ("railroad-commission", "Railroad Commissioner", "commission"),
+    ]:
+        office = add_state_office(conn, slug, title, category)
+        add_state_official(conn, office, f"{title} Holder")
+
+    names = [body["name"] for body in loaded_officials(conn)["courts_and_commissions"]]
+
+    assert names == [
+        "Railroad Commission",
+        "Supreme Court",
+        "Court of Criminal Appeals",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("category", "title", "count", "said"),
+    [
+        ("court", "Justice of the Supreme Court", 7, "7 justices"),
+        ("court", "Judge of the Court of Criminal Appeals", 9, "9 judges"),
+        ("commission", "Railroad Commissioner", 1, "1 commissioner"),
+        ("commission", "Public Service Commissioner", 5, "5 commissioners"),
+    ],
+)
+def test_a_body_says_how_many_sit_on_it(category, title, count, said):
+    body = {"category": category, "holders": [{"title": title}] * count}
+
+    assert members(body) == said
 
 
 def test_another_states_officials_are_left_out(conn):

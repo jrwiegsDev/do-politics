@@ -134,7 +134,7 @@ SELECT office.id AS office_id, state.postal, state.name AS state_name,
        office.term_years, office.source_urls
 FROM state_offices AS office
 JOIN states AS state ON state.fips = office.state_fips
-WHERE office.category IN ('statewide', 'legislature')
+WHERE office.category IN ('statewide', 'legislature', 'commission', 'court')
   AND (%(offices)s::text[] IS NULL
        OR state.postal || '/' || office.slug = ANY (%(offices)s))
   AND (%(states)s::text[] IS NULL OR state.postal = ANY (%(states)s))
