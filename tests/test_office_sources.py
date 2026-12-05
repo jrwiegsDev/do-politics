@@ -583,6 +583,32 @@ def test_a_block_on_one_folder_closes_no_sibling(monkeypatch):
     assert robots.allows("https://criminalcourt.knoxcounty.org/clerk")
 
 
+@pytest.mark.parametrize(
+    "closer",
+    [
+        b"User-agent: *\nDisallow: /\n",
+        b"User-agent: DoPolitics\nDisallow: /\n",
+        http_error("https://www.knoxcounty.org/robots.txt", 403),
+    ],
+)
+def test_a_host_closed_without_an_ai_agent_group_closes_only_itself(
+    monkeypatch, closer
+):
+    # Joe, 2026-12-05: only an AI-agent group closes a host's siblings.
+    answer_by_address(
+        monkeypatch,
+        {
+            "https://www.knoxcounty.org/robots.txt": closer,
+            "https://criminalcourt.knoxcounty.org/robots.txt": b"User-agent: *\n",
+        },
+    )
+    robots = office_sources.Robots(pause=0)
+    robots.prime(["https://criminalcourt.knoxcounty.org/clerk"])
+
+    assert not robots.allows("https://www.knoxcounty.org/")
+    assert robots.allows("https://criminalcourt.knoxcounty.org/clerk")
+
+
 def test_a_robots_txt_answering_403_closes_the_site(monkeypatch):
     # Kentucky's agency sites answer robots.txt with a 403 block page.
     answer_by_address(
