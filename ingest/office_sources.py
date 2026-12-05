@@ -15,8 +15,10 @@ A page is fetched when it is new, when it could not be used last time, or
 when its text is over REFETCH_DAYS old; --all fetches every page again.
 
 For each page:
-- robots.txt is read first, once per site, and a page it disallows is never
-  downloaded (status 'robots').
+- robots.txt is read first, once per site, and a page it closes is never
+  downloaded (status 'robots'). Robots says which pages are closed: those a
+  site turns away from us or from AI agents, and every host of an
+  organization one of whose hosts is closed.
 - Requests are paced, PAUSE_SECONDS after each, so a run asks each state's
   servers for one page at a time.
 - A body over MAX_BYTES is refused.
@@ -159,6 +161,167 @@ def site_of(url: str) -> str:
     return f"{parts.scheme}://{parts.netloc}"
 
 
+def host_of(url: str) -> str:
+    """Return a URL's host name, lowercased, without a port."""
+    return (urlsplit(url).hostname or "").lower()
+
+
+# A state's portal domain is shared by many agencies: its name or postal code
+# under .gov (texas.gov, in.gov), the short forms mass.gov and wyo.gov, or
+# state.<xx>.us and <xx>.us.
+POSTAL_CODES = frozenset(
+    {
+        "al",
+        "ak",
+        "az",
+        "ar",
+        "ca",
+        "co",
+        "ct",
+        "de",
+        "dc",
+        "fl",
+        "ga",
+        "hi",
+        "id",
+        "il",
+        "in",
+        "ia",
+        "ks",
+        "ky",
+        "la",
+        "me",
+        "md",
+        "ma",
+        "mi",
+        "mn",
+        "ms",
+        "mo",
+        "mt",
+        "ne",
+        "nv",
+        "nh",
+        "nj",
+        "nm",
+        "ny",
+        "nc",
+        "nd",
+        "oh",
+        "ok",
+        "or",
+        "pa",
+        "ri",
+        "sc",
+        "sd",
+        "tn",
+        "tx",
+        "ut",
+        "vt",
+        "va",
+        "wa",
+        "wv",
+        "wi",
+        "wy",
+    }
+)
+STATE_NAMES = frozenset(
+    {
+        "alabama",
+        "alaska",
+        "arizona",
+        "arkansas",
+        "california",
+        "colorado",
+        "connecticut",
+        "delaware",
+        "florida",
+        "georgia",
+        "hawaii",
+        "idaho",
+        "illinois",
+        "indiana",
+        "iowa",
+        "kansas",
+        "kentucky",
+        "louisiana",
+        "maine",
+        "maryland",
+        "massachusetts",
+        "michigan",
+        "minnesota",
+        "mississippi",
+        "missouri",
+        "montana",
+        "nebraska",
+        "nevada",
+        "newhampshire",
+        "newjersey",
+        "newmexico",
+        "newyork",
+        "northcarolina",
+        "northdakota",
+        "ohio",
+        "oklahoma",
+        "oregon",
+        "pennsylvania",
+        "rhodeisland",
+        "southcarolina",
+        "southdakota",
+        "tennessee",
+        "texas",
+        "utah",
+        "vermont",
+        "virginia",
+        "washington",
+        "westvirginia",
+        "wisconsin",
+        "wyoming",
+    }
+)
+PORTAL_LABELS = POSTAL_CODES | STATE_NAMES | {"mass", "wyo"}
+
+
+def portal_size(labels: list[str]) -> int:
+    """Return how many labels at the end of a host name a state's portal domain, or 0."""
+    if len(labels) < 2:
+        return 0
+    tld, second = labels[-1], labels[-2]
+    if (
+        len(labels) >= 3
+        and tld == "us"
+        and labels[-3] == "state"
+        and second in POSTAL_CODES
+    ):
+        return 3
+    if (tld == "us" and second in POSTAL_CODES) or (
+        tld == "gov" and second in PORTAL_LABELS
+    ):
+        return 2
+    return 0
+
+
+def organization(host: str) -> str:
+    """Return the domain that stands for the organization running a host.
+
+    Usually the registrable domain: knoxcounty.org for www.knoxcounty.org.
+    On a state's shared portal domain it is instead the agency's own name
+    under it: lrl.texas.gov, sco.ca.gov, iowacourts.state.ia.us. The portal's
+    own host (texas.gov, www.texas.gov) stands alone. Joe's rule, 2026-12-05.
+    """
+    labels = host.lower().rstrip(".").split(".")
+    portal = portal_size(labels)
+    if portal == 0:
+        return ".".join(labels[-2:])
+    if len(labels) == portal or labels[-portal - 1] == "www":
+        return ".".join(labels)
+    return ".".join(labels[-portal - 1 :])
+
+
+def belongs_to(host: str, domain: str) -> bool:
+    """Say whether a host is the domain itself or a host under it."""
+    return host == domain or host.endswith(f".{domain}")
+
+
 class Robots:
     """robots.txt for each site, read once per run.
 
@@ -174,33 +337,85 @@ class Robots:
     2026-12-05): a page is closed when robots.txt disallows it for us, for
     Claude-User or for Claude-Web, or when it blocks ChatGPT-User or
     Perplexity-User from the whole site.
+
+    A host is closed when its robots.txt turns one of those agents away from
+    the whole site, or answers 401 or 403, as Python's own robotparser takes
+    it. Then every host of the same organization (see organization()) is
+    closed too, whatever its own robots.txt says. prime() reads every robots.txt
+    a run needs before any page, so a sibling met first is still caught.
     """
 
     def __init__(self, pause: float = PAUSE_SECONDS) -> None:
         self.pause = pause
         self.sites: dict[str, RobotFileParser | None] = {}
         self.unread: dict[str, str] = {}
+        # sites whose robots.txt answered 401 or 403 -> that status
+        self.forbidden: dict[str, int] = {}
+        # organization -> the closed host that closed it
+        self.closed: dict[str, str] = {}
 
     def allows(self, url: str) -> bool:
         return self.refused(url) is None
 
-    def refused(self, url: str) -> str | None:
-        """Return who robots.txt turns away from the URL, or None if no one is.
+    def prime(self, urls: list[str]) -> None:
+        """Read robots.txt for each URL's host and its organization's own hosts.
 
-        A robots.txt that couldn't be read turns everyone away ("everyone").
+        The organization's bare and www hosts are read too, since a closed
+        host there closes the cited one even when nothing cites it.
         """
-        site = site_of(url)
+        sites: set[str] = set()
+        for url in urls:
+            scheme = urlsplit(url).scheme
+            sites.add(site_of(url))
+            domain = organization(host_of(url))
+            sites.add(f"{scheme}://{domain}")
+            if not domain.startswith("www."):
+                sites.add(f"{scheme}://www.{domain}")
+        for site in sorted(sites):
+            self.parser(site)
+
+    def parser(self, site: str) -> RobotFileParser | None:
+        """Return the site's robots.txt, reading it the first time it is asked for."""
         if site not in self.sites:
             self.sites[site] = self.read(site)
-        parser = self.sites[site]
+            parser = self.sites[site]
+            if parser is not None and self.closes_site(parser, site):
+                host = host_of(site)
+                self.closed.setdefault(organization(host), host)
+        return self.sites[site]
+
+    @staticmethod
+    def closes_site(parser: RobotFileParser, site: str) -> bool:
+        return any(
+            not parser.can_fetch(agent, f"{site}/")
+            for agent in (USER_AGENT, *PAGE_AGENTS, *SITE_AGENTS)
+        )
+
+    def refused(self, url: str) -> str | None:
+        """Return why robots.txt keeps us from the URL, or None if nothing does.
+
+        A robots.txt that couldn't be read keeps everyone out; unreadable()
+        says why.
+        """
+        site = site_of(url)
+        parser = self.parser(site)
         if parser is None:
-            return "everyone"
+            return "robots.txt could not be read"
+        host = host_of(url)
+        closer = self.closed.get(organization(host))
+        if closer is not None and closer != host:
+            return (
+                f"robots.txt closes {closer}, run by the same organization "
+                f"({organization(host)})"
+            )
+        if site in self.forbidden:
+            return f"robots.txt answered HTTP {self.forbidden[site]}"
         for agent in (USER_AGENT, *PAGE_AGENTS):
             if not parser.can_fetch(agent, url):
-                return agent
+                return f"robots.txt disallows this page for {agent}"
         for agent in SITE_AGENTS:
             if not parser.can_fetch(agent, f"{site}/"):
-                return agent
+                return f"robots.txt disallows the whole site for {agent}"
         return None
 
     def unreadable(self, url: str) -> str | None:
@@ -215,10 +430,15 @@ class Robots:
             )
             parser.parse(body.body.decode("utf-8", errors="replace").splitlines())
         except urllib.error.HTTPError as error:
-            if not 400 <= error.code < 500:
+            if error.code in (401, 403):
+                # Refused, not missing: the site is saying no.
+                self.forbidden[site] = error.code
+                parser.parse(["User-agent: *", "Disallow: /"])
+            elif 400 <= error.code < 500:
+                parser.parse([])  # no robots.txt: everything is allowed
+            else:
                 self.unread[site] = f"HTTP {error.code}"
                 return None
-            parser.parse([])  # no robots.txt: everything is allowed
         except urllib.error.URLError as error:
             self.unread[site] = f"{type(error.reason).__name__}: {error.reason}"
             return None
@@ -317,10 +537,7 @@ def fetch_page(url: str, robots: Robots) -> dict:
                 "status": "failed",
                 "error": f"robots.txt could not be read ({reason})",
             }
-        return row | {
-            "status": "robots",
-            "error": f"robots.txt disallows this page for {robots.refused(url)}",
-        }
+        return row | {"status": "robots", "error": robots.refused(url)}
     try:
         download = read_url(request(url), TIMEOUT_SECONDS, MAX_BYTES, ATTEMPTS)
     except urllib.error.HTTPError as error:
@@ -329,6 +546,15 @@ def fetch_page(url: str, robots: Robots) -> dict:
         return row | {"status": "failed", "error": f"{type(error).__name__}: {error}"}
     finally:
         time.sleep(robots.pause)
+
+    # A page that redirects to a closed host is closed too; its body is dropped.
+    if site_of(download.url) != site_of(url) and not robots.allows(download.url):
+        why = robots.refused(download.url)
+        status = "failed" if robots.unreadable(download.url) else "robots"
+        return row | {
+            "status": status,
+            "error": f"redirects to {host_of(download.url)}, where {why}",
+        }
 
     try:
         content_type, text = read_page(download.body)
@@ -368,6 +594,7 @@ def fetch_all(
             PAGES_TO_FETCH_SQL, {"all": refetch_all, "refetch_days": REFETCH_DAYS}
         )
     ][:limit]
+    robots.prime(urls)
     counts: dict[str, int] = {}
     with record_run(conn, JOB, f"{len(urls)} pages") as run:
         for number, url in enumerate(urls, start=1):

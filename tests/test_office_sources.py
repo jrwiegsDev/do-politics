@@ -62,6 +62,9 @@ class AllowAll(office_sources.Robots):
     def allows(self, url: str) -> bool:
         return True
 
+    def prime(self, urls: list[str]) -> None:
+        pass
+
 
 def answer(monkeypatch, result) -> list[int]:
     """Make read_url return the body, or raise the error, for every address.
@@ -313,7 +316,8 @@ def test_a_site_that_turns_away_ai_agents_is_closed(monkeypatch, rules, who):
     )
 
     assert row["status"] == "robots"
-    assert row["error"] == f"robots.txt disallows this page for {who}"
+    assert row["error"].startswith("robots.txt disallows")
+    assert row["error"].endswith(f" for {who}")
 
 
 def test_blocking_chatgpt_from_one_folder_does_not_close_the_site(monkeypatch):
@@ -479,3 +483,167 @@ def test_the_report_names_unusable_pages_and_offices_left_without_text(
     assert "empty       https://example.gov/scan.pdf" in out
     assert "cited by 17 auditor" in out
     assert "1 offices have no usable page yet:\n  17 auditor" in out
+
+
+# Hosts run by the same organization (Joe's rule, 2026-12-05)
+
+
+@pytest.mark.parametrize(
+    ("host", "organization"),
+    [
+        ("www.knoxcounty.org", "knoxcounty.org"),
+        ("criminalcourt.knoxcounty.org", "knoxcounty.org"),
+        ("lrl.texas.gov", "lrl.texas.gov"),
+        ("sos.texas.gov", "sos.texas.gov"),
+        ("www.sco.ca.gov", "sco.ca.gov"),
+        ("courts.idaho.gov", "courts.idaho.gov"),
+        ("www.iowacourts.state.ia.us", "iowacourts.state.ia.us"),
+        ("sos.wyo.gov", "sos.wyo.gov"),
+        ("www.texas.gov", "www.texas.gov"),
+        ("iowacourts.gov", "iowacourts.gov"),
+    ],
+)
+def test_the_organization_is_the_domain_or_the_agency_on_a_state_portal(
+    host, organization
+):
+    assert office_sources.organization(host) == organization
+
+
+def answer_by_address(monkeypatch, bodies: dict) -> list[str]:
+    """Answer each address with its body or error; any other address is a 404.
+
+    A body may be a (final address, body) pair, for a redirect. Returns the
+    list of addresses asked for.
+    """
+    asked: list[str] = []
+
+    def read_url(request, timeout, max_bytes=None, attempts=4):
+        url = request.full_url
+        asked.append(url)
+        result = bodies.get(url, http_error(url, 404))
+        if isinstance(result, Exception):
+            raise result
+        if isinstance(result, tuple):
+            return Download(*result)
+        return Download(url, result)
+
+    monkeypatch.setattr(office_sources, "read_url", read_url)
+    return asked
+
+
+CLOSED = b"User-agent: Claude-User\nDisallow: /\n"
+
+
+def test_a_host_run_by_the_same_organization_as_a_closed_host_is_closed(
+    monkeypatch,
+):
+    # www.knoxcounty.org is closed; nothing cites it, but it closes its siblings.
+    answer_by_address(
+        monkeypatch,
+        {
+            "https://www.knoxcounty.org/robots.txt": CLOSED,
+            "https://criminalcourt.knoxcounty.org/robots.txt": b"User-agent: *\n",
+        },
+    )
+    url = "https://criminalcourt.knoxcounty.org/clerk"
+    robots = office_sources.Robots(pause=0)
+    robots.prime([url])
+
+    row = office_sources.fetch_page(url, robots)
+
+    assert row["status"] == "robots"
+    assert "closes www.knoxcounty.org" in row["error"]
+
+
+def test_another_agency_on_a_state_portal_stays_open(monkeypatch):
+    answer_by_address(
+        monkeypatch,
+        {
+            "https://lrl.texas.gov/robots.txt": CLOSED,
+            "https://sos.texas.gov/office": page(LONG),
+        },
+    )
+    robots = office_sources.Robots(pause=0)
+    robots.prime(["https://lrl.texas.gov/x", "https://sos.texas.gov/office"])
+
+    assert not robots.allows("https://lrl.texas.gov/x")
+    assert robots.allows("https://sos.texas.gov/office")
+
+
+def test_a_block_on_one_folder_closes_no_sibling(monkeypatch):
+    answer_by_address(
+        monkeypatch,
+        {
+            "https://www.knoxcounty.org/robots.txt": b"User-agent: Claude-User\nDisallow: /private/\n"
+        },
+    )
+    robots = office_sources.Robots(pause=0)
+    robots.prime(["https://criminalcourt.knoxcounty.org/clerk"])
+
+    assert robots.allows("https://criminalcourt.knoxcounty.org/clerk")
+
+
+def test_a_robots_txt_answering_403_closes_the_site(monkeypatch):
+    # Kentucky's agency sites answer robots.txt with a 403 block page.
+    answer_by_address(
+        monkeypatch,
+        {
+            "https://www.sos.ky.gov/robots.txt": http_error(
+                "https://www.sos.ky.gov/robots.txt", 403
+            )
+        },
+    )
+
+    row = office_sources.fetch_page(
+        "https://www.sos.ky.gov/about", office_sources.Robots(pause=0)
+    )
+
+    assert row == row | {"status": "robots", "error": "robots.txt answered HTTP 403"}
+
+
+def test_a_page_that_redirects_to_a_closed_host_is_closed(monkeypatch):
+    answer_by_address(
+        monkeypatch,
+        {
+            "https://oklahoma.gov/auditor.html": (
+                "https://www.sai.ok.gov/",
+                page(LONG),
+            ),
+            "https://www.sai.ok.gov/robots.txt": b"User-agent: *\nDisallow: /\n",
+        },
+    )
+
+    row = office_sources.fetch_page(
+        "https://oklahoma.gov/auditor.html", office_sources.Robots(pause=0)
+    )
+
+    assert row["status"] == "robots"
+    assert row["error"].startswith("redirects to www.sai.ok.gov, where robots.txt")
+    assert row["text"] is None
+
+
+def test_every_robots_txt_is_read_before_any_page(committing_conn, monkeypatch):
+    # a.knoxcounty.org sorts first, yet www.knoxcounty.org still closes it.
+    add_state_office(
+        committing_conn,
+        "governor",
+        "Governor",
+        source_urls=["https://a.knoxcounty.org/page"],
+    )
+    committing_conn.commit()
+    asked = answer_by_address(
+        monkeypatch,
+        {
+            "https://www.knoxcounty.org/robots.txt": CLOSED,
+            "https://a.knoxcounty.org/page": page(LONG),
+        },
+    )
+
+    office_sources.fetch_all(committing_conn, robots=office_sources.Robots(pause=0))
+
+    assert "https://a.knoxcounty.org/page" not in asked
+    status = committing_conn.execute(
+        "SELECT status FROM state_source_pages WHERE url = %s",
+        ["https://a.knoxcounty.org/page"],
+    ).fetchone()
+    assert status == ("robots",)
