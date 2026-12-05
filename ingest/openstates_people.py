@@ -196,6 +196,31 @@ WHERE holder.office_id = office.id
   AND NOT (holder.id = ANY(%(kept_ids)s));
 """
 
+# A person curated in another office has left their Open States office by
+# the first day the two overlap, such as a state senator who becomes
+# lieutenant governor: Open States keeps the old role open until someone
+# ends it. Curated data wins, so the Open States terms end that day. The
+# overlap's lower bound is its first day; cutting rather than subtracting
+# the curated terms keeps the old office from coming back after them.
+END_AT_CURATED_OFFICE_SQL = """
+UPDATE state_officials AS holder
+SET terms = holder.terms
+            * datemultirange(daterange(NULL, lower(holder.terms * curated.terms)))
+FROM state_offices AS office,
+     (
+         SELECT person_id, range_agg(terms) AS terms
+         FROM state_officials
+         WHERE source = 'curated'
+         GROUP BY person_id
+     ) AS curated
+WHERE holder.office_id = office.id
+  AND office.state_fips = %(state_fips)s
+  AND holder.source = 'openstates'
+  AND holder.person_id = curated.person_id
+  AND holder.terms && curated.terms
+RETURNING holder.name;
+"""
+
 
 def person_file_name(parts: tuple[str, ...]) -> str | None:
     """Pick data/<st>/legislature|executive/<person>.yml, named by its path below data/."""
@@ -418,6 +443,17 @@ def load_state(
         kept_ids = [cur.execute(UPSERT_HOLDER_SQL, row).fetchone()[0] for row in rows]
         cur.execute(
             DELETE_MISSING_HOLDERS_SQL, {"state_fips": state_fips, "kept_ids": kept_ids}
+        )
+        ended = [
+            name
+            for (name,) in cur.execute(
+                END_AT_CURATED_OFFICE_SQL, {"state_fips": state_fips}
+            ).fetchall()
+        ]
+    if ended:
+        print(
+            f"{POSTAL_BY_FIPS[state_fips]}: Open States roles ended where a curated"
+            f" office begins: {', '.join(sorted(ended))}"
         )
     if skipped:
         print(
