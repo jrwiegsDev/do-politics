@@ -25,8 +25,8 @@ For each page:
   so one site that never answers shouldn't hold up every other state's.
 - The body itself says what it is: a PDF starts with "%PDF-", which is more
   reliable than the Content-Type header some servers get wrong. A PDF's text
-  is read with pypdf, a web page's with BeautifulSoup; anything else is
-  'unsupported'.
+  is read with pypdf, a web page's or an XML document's with BeautifulSoup;
+  anything else is 'unsupported'.
 - Text shorter than MIN_CHARACTERS is 'empty': a scanned PDF is a picture of
   words and has none to read, and a page built by JavaScript has none until
   a browser runs it.
@@ -46,6 +46,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
+from xml.etree import ElementTree
 
 import psycopg
 from bs4 import BeautifulSoup
@@ -86,6 +87,11 @@ PAGE_CHROME = (
     "button",
     "textarea",
 )
+
+# AI agents whose refusal closes a page, and those whose refusal of the whole
+# site does (see Robots).
+PAGE_AGENTS = ("Claude-User", "Claude-Web")
+SITE_AGENTS = ("ChatGPT-User", "Perplexity-User")
 
 logger = logging.getLogger(__name__)
 
@@ -162,6 +168,12 @@ class Robots:
     everything: we don't guess for a site that may be telling us to stay
     away. The reason is kept, so such a page is stored as 'failed' and tried
     again next run, not as 'robots', which means the site said no.
+
+    The words are passed to Claude, so a site that turns away AI agents is
+    respected too, by the rule the research session follows (Joe,
+    2026-12-05): a page is closed when robots.txt disallows it for us, for
+    Claude-User or for Claude-Web, or when it blocks ChatGPT-User or
+    Perplexity-User from the whole site.
     """
 
     def __init__(self, pause: float = PAUSE_SECONDS) -> None:
@@ -170,11 +182,26 @@ class Robots:
         self.unread: dict[str, str] = {}
 
     def allows(self, url: str) -> bool:
+        return self.refused(url) is None
+
+    def refused(self, url: str) -> str | None:
+        """Return who robots.txt turns away from the URL, or None if no one is.
+
+        A robots.txt that couldn't be read turns everyone away ("everyone").
+        """
         site = site_of(url)
         if site not in self.sites:
             self.sites[site] = self.read(site)
         parser = self.sites[site]
-        return parser is not None and parser.can_fetch(USER_AGENT, url)
+        if parser is None:
+            return "everyone"
+        for agent in (USER_AGENT, *PAGE_AGENTS):
+            if not parser.can_fetch(agent, url):
+                return agent
+        for agent in SITE_AGENTS:
+            if not parser.can_fetch(agent, f"{site}/"):
+                return agent
+        return None
 
     def unreadable(self, url: str) -> str | None:
         """Return why the URL's robots.txt couldn't be read, or None if it was."""
@@ -231,17 +258,46 @@ def pdf_text(body: bytes) -> str:
     return tidy("\n".join(page.extract_text() or "" for page in reader.pages))
 
 
+def xml_text(body: bytes) -> str:
+    """Return an XML document's words, such as a statute Utah publishes as XML.
+
+    Each element starts a new line, so a section's heading and its text don't
+    run together. ElementTree never fetches external entities, and the expat
+    bundled with Python 3.13 refuses entity-expansion bombs. Raises
+    ValueError for a body that isn't well-formed XML.
+    """
+    try:
+        root = ElementTree.fromstring(body)
+    except ElementTree.ParseError as error:
+        raise ValueError(f"not well-formed XML: {error}") from None
+    parts: list[str] = []
+
+    def walk(element: ElementTree.Element) -> None:
+        parts.append("\n")
+        parts.append(element.text or "")
+        for child in element:
+            walk(child)
+            parts.append(child.tail or "")
+
+    walk(root)
+    return tidy("".join(parts))
+
+
 def read_page(body: bytes) -> tuple[str, str]:
     """Return (content type, text) for a downloaded body, judged by its first bytes.
 
-    Raises ValueError for a body that is neither a PDF nor a web page.
+    Any other body that starts with a tag is XML: Utah's statutes start with
+    <title number="67"> and no XML declaration. Raises ValueError for
+    anything else: JSON, CSV, a spreadsheet.
     """
     start = body[:1024].lstrip().lower()
     if body.startswith(b"%PDF-"):
         return "application/pdf", pdf_text(body)
     if start.startswith((b"<!doctype html", b"<html")) or b"<html" in start:
         return "text/html", html_text(body)
-    raise ValueError("neither a PDF nor a web page")
+    if start.startswith(b"<"):
+        return "application/xml", xml_text(body)
+    raise ValueError("neither a PDF, a web page nor XML")
 
 
 def fetch_page(url: str, robots: Robots) -> dict:
@@ -261,7 +317,10 @@ def fetch_page(url: str, robots: Robots) -> dict:
                 "status": "failed",
                 "error": f"robots.txt could not be read ({reason})",
             }
-        return row | {"status": "robots", "error": "robots.txt disallows this page"}
+        return row | {
+            "status": "robots",
+            "error": f"robots.txt disallows this page for {robots.refused(url)}",
+        }
     try:
         download = read_url(request(url), TIMEOUT_SECONDS, MAX_BYTES, ATTEMPTS)
     except urllib.error.HTTPError as error:

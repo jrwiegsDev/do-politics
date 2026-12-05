@@ -408,6 +408,40 @@ That state kept the holders it had, and every other state loaded. Every problem 
 - **`... N holders for M seats (names)`:** Open States lists more people in that district, or statewide office, than it has seats, usually someone who resigned or lost beside their successor. Check the names against the state's official roster. Then either fix the person's role upstream in Open States (an `end_date`), or, if Open States lags, curate the seat in state-officeholders. If the seat count itself is wrong (a multi-seat district), fix `seats_by_district` in state-officeholders. Until then the state keeps its rows.
 - **A file path and a field (`il/legislature/x.yml: id: ...`):** a person's file in Open States does not have a field the loader needs. It is usually fixed upstream within days; until then the state keeps its rows.
 
+## Writing office copy on Render
+
+An office tile's "What this office does" and "How this reaches you" are written by Claude from the official pages the office cites, then reviewed like bill summaries (README, "Office copy"). Nothing is scheduled: each step is run by hand, and only `sample` and `submit` spend money, never more than `--budget`.
+
+Only the summary cron jobs hold `ANTHROPIC_API_KEY` (the **anthropic-api** env group); the web service does not, so the key is never in the process that serves visitors. The steps that call Claude therefore run as **one-off jobs** on the `revise-summaries` cron service: a job runs that service's newest build with its environment (the database and the key), prints to the job's logs, and stops. Each command below is run in Terminal on the Mac, from any folder; the Render CLI finds the service by its ID through your login.
+
+1. Fetch the pages into production (no key needed; about 20 minutes the first time, one request a second):
+   ```
+   render jobs create crn-dbsug68ae00c7394n3j0 --start-command "uv run --no-sync python -m ingest.office_sources"
+   ```
+   The job's logs end listing the pages it couldn't use and any office left with none. Send that list to the research session; it adds readable official pages in state-officeholders, and the next run fetches them.
+2. See what writing them could cost (counting tokens is free):
+   ```
+   render jobs create crn-dbsug68ae00c7394n3j0 --start-command "uv run --no-sync python -m ingest.office_copy estimate"
+   ```
+   On 2026-12-05, locally: 384 offices, 2.9 million input tokens, at most $13.53 through the Batch API.
+3. Send them as one batch at half price, with a budget a little over the estimate's Batch API line:
+   ```
+   render jobs create crn-dbsug68ae00c7394n3j0 --start-command "uv run --no-sync python -m ingest.office_copy submit --budget 15"
+   ```
+   The logs print the batch ID (`msgbatch_...`).
+4. A batch usually ends within an hour (at most 24). Collect it:
+   ```
+   render jobs create crn-dbsug68ae00c7394n3j0 --start-command "uv run --no-sync python -m ingest.office_copy collect msgbatch_..."
+   ```
+   Before it ends, the logs say the batch is still running; run it again later. Running it twice stores nothing twice.
+5. Review needs no key but does need a keyboard, so it runs over SSH on the web service, like the summaries (see [Each session](#each-session)), in `/opt/render/project/src`:
+   ```
+   TZ=America/Chicago uv run --no-sync python -m ingest.office_copy review
+   ```
+   `a` approves, `r` rejects, `v` prints the text the draft was written from, `s` skips, `q` stops; after `a` or `r`, a note or Enter for none. Each decision is saved as it is made.
+
+Each job's logs are in the Render Dashboard under `revise-summaries`, **Jobs**, or `render jobs list crn-dbsug68ae00c7394n3j0`. Run steps 1 to 4 again after the research session adds or changes sources: only offices whose text changed are written again.
+
 ## January 3, 2027: a new Congress
 
 The 119th Congress ends and the 120th is sworn in at noon Eastern. Most of it happens by itself:

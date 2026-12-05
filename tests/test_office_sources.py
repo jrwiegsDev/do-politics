@@ -120,8 +120,35 @@ def test_a_nul_character_becomes_a_space():
 def test_the_body_itself_says_what_it_is():
     assert office_sources.read_page(pdf("Words"))[0] == "application/pdf"
     assert office_sources.read_page(page("Words"))[0] == "text/html"
-    with pytest.raises(ValueError, match="neither a PDF nor a web page"):
+    assert office_sources.read_page(b"<title><p>Words</p></title>")[0] == (
+        "application/xml"
+    )
+    with pytest.raises(ValueError, match="neither a PDF, a web page nor XML"):
         office_sources.read_page(b'{"json": true}')
+
+
+def test_an_xml_statute_is_read_one_element_per_line():
+    # Utah publishes its code as XML with no declaration, starting at <title>.
+    body = (
+        b'<title number="67"><catchline>State Officers</catchline>'
+        b'<section number="67-1-1"><catchline>General powers.</catchline>'
+        b"<tab/>The governor:<subsection>shall supervise the officers;"
+        b"</subsection></section></title>"
+    )
+
+    assert office_sources.read_page(body) == (
+        "application/xml",
+        "State Officers\nGeneral powers.\nThe governor:\nshall supervise the officers;",
+    )
+
+
+def test_a_body_that_starts_like_xml_but_is_broken_is_unsupported(monkeypatch):
+    answer(monkeypatch, b"<title>never closed")
+
+    row = office_sources.fetch_page("https://example.gov/code.xml", AllowAll())
+
+    assert row["status"] == "unsupported"
+    assert "not well-formed XML" in row["error"]
 
 
 # One page
@@ -265,7 +292,34 @@ def test_a_page_robots_txt_refuses_is_robots(monkeypatch):
     )
 
     assert row["status"] == "robots"
-    assert row["error"] == "robots.txt disallows this page"
+    assert row["error"].startswith("robots.txt disallows this page for DoPolitics")
+
+
+@pytest.mark.parametrize(
+    ("rules", "who"),
+    [
+        ("User-agent: Claude-User\nDisallow: /", "Claude-User"),
+        ("User-agent: Claude-Web\nDisallow: /treasurer", "Claude-Web"),
+        ("User-agent: ChatGPT-User\nDisallow: /", "ChatGPT-User"),
+        ("User-agent: Perplexity-User\nDisallow: /", "Perplexity-User"),
+    ],
+)
+def test_a_site_that_turns_away_ai_agents_is_closed(monkeypatch, rules, who):
+    # The words go to Claude, so these sites' wishes count as much as ours.
+    answer(monkeypatch, rules.encode())
+
+    row = office_sources.fetch_page(
+        "https://example.gov/treasurer", office_sources.Robots(pause=0)
+    )
+
+    assert row["status"] == "robots"
+    assert row["error"] == f"robots.txt disallows this page for {who}"
+
+
+def test_blocking_chatgpt_from_one_folder_does_not_close_the_site(monkeypatch):
+    answer(monkeypatch, b"User-agent: ChatGPT-User\nDisallow: /private/\n")
+
+    assert office_sources.Robots(pause=0).allows("https://example.gov/treasurer")
 
 
 def test_robots_txt_is_read_once_per_site(monkeypatch):
