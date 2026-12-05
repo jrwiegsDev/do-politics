@@ -130,6 +130,8 @@ class Office:
     category: str
     district_chamber: str | None
     ballot: str
+    seats: int  # per district for a legislature office, else in all
+    seats_by_district: dict[str, int]  # by district name as Open States writes it
 
 
 STATES_SQL = """
@@ -140,10 +142,20 @@ ORDER BY state_fips;
 """
 
 OFFICES_SQL = """
-SELECT id, slug, category, district_chamber, ballot
+SELECT id, slug, category, district_chamber, ballot, seats, seats_by_district
 FROM state_offices
 WHERE state_fips = %(state_fips)s
   AND holders_from = 'openstates';
+"""
+
+# People in a curated office today. A curated office ends the person's
+# overlapping Open States role (END_AT_CURATED_OFFICE_SQL), so they no
+# longer hold a seat from Open States.
+CURATED_TODAY_SQL = """
+SELECT DISTINCT person_id
+FROM state_officials
+WHERE source = 'curated'
+  AND terms @> %(on_date)s::date;
 """
 
 DISTRICT_NAMES_SQL = """
@@ -333,6 +345,7 @@ def holder_rows(
     map_codes: Mapping[str, set[str]],
     sha: str,
     today: date,
+    curated_today: frozenset[UUID] = frozenset(),
 ) -> tuple[list[dict], int]:
     """Work out one state's rows, without touching the database.
 
@@ -386,6 +399,7 @@ def holder_rows(
                     "person_id": UUID(person.id.removeprefix("ocd-person/")),
                     "office_id": office.id,
                     "office_slug": office.slug,
+                    "district_name": role.district,
                     "district_codes": codes,
                     "seat_label": seat,
                     "name": person.name,
@@ -404,6 +418,7 @@ def holder_rows(
                 }
             )
 
+    problems += over_seats(rows, offices, curated_today)
     filled = {row["office_slug"] for row in rows}
     for office in offices:
         if office.slug not in filled:
@@ -411,6 +426,45 @@ def holder_rows(
     if problems:
         raise ValueError("; ".join(problems))
     return rows, skipped
+
+
+def over_seats(
+    rows: list[dict], offices: list[Office], curated_today: frozenset[UUID]
+) -> list[str]:
+    """Name each district, or statewide office, with more holders than seats.
+
+    More holders than seats means Open States still lists someone who left,
+    beside their successor. A legislature office's seats are counted per
+    district, by the name Open States writes (seats_by_district, else the
+    office's seats); a statewide office's in all. A person in a curated
+    office today is not counted: that office ends their Open States role.
+    """
+    by_slug = {office.slug: office for office in offices}
+    holders: dict[tuple[str, str | None], list[str]] = defaultdict(list)
+    for row in rows:
+        if row["person_id"] in curated_today:
+            continue
+        office = by_slug[row["office_slug"]]
+        district = row["district_name"] if office.category == "legislature" else None
+        holders[(office.slug, district)].append(row["name"])
+
+    problems = []
+    for (slug, district), names in sorted(
+        holders.items(), key=lambda item: (item[0][0], item[0][1] or "")
+    ):
+        office = by_slug[slug]
+        seats = (
+            office.seats_by_district.get(district, office.seats)
+            if district is not None
+            else office.seats
+        )
+        if len(names) > seats:
+            where = f"{slug} district '{district}'" if district is not None else slug
+            problems.append(
+                f"{where}: {len(names)} holders for {seats} seats"
+                f" ({', '.join(sorted(names))})"
+            )
+    return problems
 
 
 def load_state(
@@ -437,8 +491,12 @@ def load_state(
         ):
             map_codes[chamber].add(code)
 
+        curated_today = frozenset(
+            person_id
+            for (person_id,) in cur.execute(CURATED_TODAY_SQL, {"on_date": today})
+        )
         rows, skipped = holder_rows(
-            state_fips, people, offices, names, map_codes, sha, today
+            state_fips, people, offices, names, map_codes, sha, today, curated_today
         )
         kept_ids = [cur.execute(UPSERT_HOLDER_SQL, row).fetchone()[0] for row in rows]
         cur.execute(

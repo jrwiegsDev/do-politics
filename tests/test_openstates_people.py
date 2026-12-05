@@ -669,3 +669,89 @@ def test_a_curated_office_before_the_open_states_role_changes_nothing(
     assert ("state-senate", "openstates", "{[2023-01-11,)}") in terms_by_office(
         committing_conn
     )
+
+
+# Seats: more holders than seats means Open States still lists someone who left.
+
+SECOND_REP_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+SECOND_GOVERNOR_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+
+
+def test_a_district_with_more_holders_than_seats_fails_the_state(illinois_offices):
+    kept = holders(illinois_offices)
+    openstates_people.load(illinois_offices, ALL, SHA, TODAY)
+    before = holders(illinois_offices)
+    second = person(SECOND_REP_ID, "Robin Rep", "lower", "7")
+
+    failed = openstates_people.load(
+        illinois_offices, ALL | people(second=second), SHA, TODAY
+    )
+
+    assert failed == ["IL"]
+    error = last_run(illinois_offices)["error"]
+    assert (
+        "state-house district '7': 2 holders for 1 seats (Riley Rep, Robin Rep)"
+        in error
+    )
+    # The state keeps last night's rows.
+    assert holders(illinois_offices) == before != kept
+
+
+def test_a_district_with_more_seats_holds_that_many(committing_conn):
+    two_seats = ILLINOIS.replace(
+        "    districts: lower\n",
+        "    districts: lower\n    seats_by_district:\n      '7': 2\n",
+    )
+    curated_offices.load(committing_conn, {"il.yaml": two_seats.encode()}, CURATED_SHA)
+    second = person(SECOND_REP_ID, "Robin Rep", "lower", "7")
+
+    failed = openstates_people.load(
+        committing_conn, ALL | people(second=second), SHA, TODAY
+    )
+
+    assert failed == []
+
+
+def test_a_statewide_office_with_more_holders_than_seats_fails_the_state(
+    illinois_offices,
+):
+    second = person(SECOND_GOVERNOR_ID, "Harper Governor", "governor")
+    files = ALL | {"il/executive/second-governor.yml": second}
+
+    failed = openstates_people.load(illinois_offices, files, SHA, TODAY)
+
+    assert failed == ["IL"]
+    assert (
+        "governor: 2 holders for 1 seats (Gale Governor, Harper Governor)"
+        in last_run(illinois_offices)["error"]
+    )
+
+
+def test_a_person_in_a_curated_office_today_holds_no_open_states_seat(
+    committing_conn,
+):
+    # Riley Rep became treasurer before today, and Open States lists both
+    # Riley and a successor in district 7: Riley's house role ends where the
+    # treasurer's term began, so the district is not over its seat.
+    rep_now_treasurer = (
+        SENATOR_ELECTED_TREASURER.replace(f"id: {SENATOR_ID}", f"id: {REP_ID}")
+        .replace("name: Sam Senator", "name: Riley Rep")
+        .replace("took_office_on: 2027-01-11", "took_office_on: 2025-01-13")
+        .replace(
+            "began_on: 2027-01-11\n        ends_on: 2031-01-13",
+            "began_on: 2025-01-13\n        ends_on: 2029-01-08",
+        )
+    )
+    assert (
+        curated_offices.load(
+            committing_conn, {"il.yaml": rep_now_treasurer.encode()}, CURATED_SHA
+        )
+        == []
+    )
+    successor = person(SECOND_REP_ID, "Robin Rep", "lower", "7")
+
+    failed = openstates_people.load(
+        committing_conn, ALL | people(second=successor), SHA, TODAY
+    )
+
+    assert failed == []
