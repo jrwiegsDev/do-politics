@@ -42,6 +42,30 @@ def test_the_whole_tile_flow_runs_under_the_strict_policy(page: Page):
     assert violations == []
 
 
+def test_a_style_left_on_an_input_is_not_copied_into_the_next_tile(page: Page):
+    # htmx 4 copies an old element's attributes onto the new element with
+    # the same id while it swaps a tile. A style left on an input (by a
+    # browser extension, or Playwright's own screenshots) would be copied by
+    # setAttribute, which the policy blocks; htmx-config's morphIgnore skips it.
+    violations = collect_violations(page)
+    page.goto("/")
+    page.get_by_label("Street address").fill("401 S 2nd St")
+    page.get_by_label("ZIP code").fill("62701")
+    page.get_by_role("button", name="Find my officials").click()
+    page.get_by_role("button", name="Casey Rep").click()
+    search = page.locator("#member-tile").get_by_label("Search")
+    expect(search).to_be_visible()
+    # Setting a style property from script is allowed; it leaves a style attribute.
+    search.evaluate("input => { input.style.caretColor = 'red'; }")
+
+    page.locator("#officials-tile").get_by_role("button", name="Casey Rep").click()
+    expect(page.locator("#member-tile").get_by_label("Search")).not_to_have_attribute(
+        "style", "caret-color: red;"
+    )
+
+    assert violations == []
+
+
 @pytest.mark.parametrize("path", ["/privacy", "/terms"])
 def test_the_policy_pages_run_under_the_strict_policy(page: Page, path):
     violations = collect_violations(page)

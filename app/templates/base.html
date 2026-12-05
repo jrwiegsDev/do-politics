@@ -8,6 +8,11 @@
   <link rel="icon" href="{{ "favicon-32.png" | static_url }}" type="image/png" sizes="32x32">
   <link rel="apple-touch-icon" href="{{ "apple-touch-icon.png" | static_url }}">
   <link rel="stylesheet" href="{{ "style.css" | static_url }}">
+  {# While it swaps a tile, htmx copies each old element's attributes onto the
+     new element with the same id. It must never copy style: setting a style
+     attribute from script is refused by the site's Content-Security-Policy.
+     data-htmx-powered is htmx's own default. #}
+  <meta name="htmx-config" content='{"morphIgnore": ["data-htmx-powered", "style"]}'>
   <script src="{{ "htmx.min.js" | static_url }}" defer></script>
 </head>
 <body>
