@@ -9,10 +9,9 @@
   "nonpartisan": "a nonpartisan election",
 } %}
 {# A state official's tile, in the member slot. A state office has no votes
-   on record here, so instead of votes the tile says when voters get a say.
-   "What this office does" and "How this reaches you" join it once their
-   copy has been written and reviewed. A placeholder stands in for the photo
-   until licensed state photos are stored. #}
+   on record here, so instead of votes the tile says what the office does and
+   when voters get a say. A placeholder stands in for the photo until
+   licensed state photos are stored. #}
 <a class="back-to-officials" href="#officials-tile">Back to elected officials</a>
 <div class="member-header">
   {{ photo(official, "photo-large") }}
@@ -45,6 +44,33 @@
     {% endif %}
   </div>
 </div>
+
+{# Written by Claude from the office's official pages (ingest/office_copy.py)
+   and labelled as generated, leading the tile as the plain-language summary
+   leads the bill tile. A draft nobody has reviewed yet says so, and "How this
+   reaches you" waits until a person approves it. Left out until written. #}
+{% if official.description %}
+<div class="generated">
+  <h3>What this office does in {{ state_name }}</h3>
+  {% if not official.description.reviewed %}
+  <p class="unreviewed-notice">
+    <strong>Not yet reviewed by human eyes.</strong>
+    "How this reaches you" appears once DoPolitics approves this.
+  </p>
+  {% endif %}
+  <p class="generated-text">{{ official.description.what_it_does }}</p>
+  {% if official.description.reviewed %}
+  <h3>How this reaches you</h3>
+  <p class="generated-text">{{ official.description.how_it_reaches_you }}</p>
+  {% endif %}
+  <p class="generated-label">
+    Written by Claude, an AI model, from the official pages listed under
+    Sources{% if official.description.reviewed %}, and reviewed by DoPolitics before
+    it appeared{% endif %}.
+    <a href="https://github.com/jrwiegsDev/do-politics/blob/main/docs/editorial-policy.md" rel="noopener" target="_blank">Read our editorial policy<span class="visually-hidden"> (opens in a new tab)</span></a>
+  </p>
+</div>
+{% endif %}
 
 {# Only what a source states: the office's term and ballot, the end of this
    term when the source gives it, and the next election when a source names

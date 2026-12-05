@@ -437,11 +437,11 @@ Before step 1, load the newest state files so the offices cite today's sources: 
    It prints the batch ID (`msgbatch_...`) and the command to collect it. Keep the ID.
 8. `exit` ends the temporary copy, and the key with it.
 
-A batch usually ends within an hour (at most 24). To collect it, repeat steps 1, 2, 4 and 5 in a new ephemeral shell, then:
-```
-uv run --no-sync python -m ingest.office_copy collect msgbatch_...
-```
-Before it ends, it says the batch is still running; try again later. Running it twice stores nothing twice. Then `exit`.
+A batch usually ends within an hour (at most 24). Collecting takes seconds, so a normal `render ssh dopolitics` session is enough (no ephemeral copy, no `uv sync`); the key typed into that shell is still never seen by the running site. Review can follow in the same session:
+1. `render ssh dopolitics`
+2. `read -rs ANTHROPIC_API_KEY`, paste the key, Enter; then `export ANTHROPIC_API_KEY`
+3. `uv run --no-sync python -m ingest.office_copy collect msgbatch_...` (before the batch ends, it says it is still running; try again later; running it twice stores nothing twice)
+4. `unset ANTHROPIC_API_KEY`, since review needs no key
 
 Review needs no key, so it runs in a normal SSH session on the web service, like the summaries (see [Each session](#each-session)), in `/opt/render/project/src`:
 ```
