@@ -81,7 +81,7 @@ def test_something_that_is_not_a_jpeg_is_refused():
 def test_download_refuses_an_image_over_the_limit(monkeypatch):
     monkeypatch.setattr(
         "urllib.request.urlopen",
-        lambda request, timeout: FakeResponse(JPEG + b"x" * MAX_BYTES),
+        lambda request, timeout, context=None: FakeResponse(JPEG + b"x" * MAX_BYTES),
     )
 
     with pytest.raises(ValueError, match=f"over {MAX_BYTES} bytes"):
@@ -91,7 +91,8 @@ def test_download_refuses_an_image_over_the_limit(monkeypatch):
 def test_download_accepts_an_image_exactly_at_the_limit(monkeypatch):
     image = JPEG + b"x" * (MAX_BYTES - len(JPEG))
     monkeypatch.setattr(
-        "urllib.request.urlopen", lambda request, timeout: FakeResponse(image)
+        "urllib.request.urlopen",
+        lambda request, timeout, context=None: FakeResponse(image),
     )
 
     assert download("https://example.test/a.jpg") == image
@@ -99,7 +100,8 @@ def test_download_accepts_an_image_exactly_at_the_limit(monkeypatch):
 
 def test_download_returns_the_image(monkeypatch):
     monkeypatch.setattr(
-        "urllib.request.urlopen", lambda request, timeout: FakeResponse(JPEG)
+        "urllib.request.urlopen",
+        lambda request, timeout, context=None: FakeResponse(JPEG),
     )
 
     assert download("https://example.test/a.jpg") == JPEG
@@ -108,7 +110,7 @@ def test_download_returns_the_image(monkeypatch):
 def test_download_sends_our_user_agent(monkeypatch):
     sent = {}
 
-    def urlopen(request, timeout):
+    def urlopen(request, timeout, context=None):
         sent["agent"] = request.get_header("User-agent")
         return FakeResponse(JPEG)
 
@@ -119,7 +121,7 @@ def test_download_sends_our_user_agent(monkeypatch):
 
 
 def test_download_returns_none_when_there_is_no_file(monkeypatch):
-    def urlopen(request, timeout):
+    def urlopen(request, timeout, context=None):
         raise http_error(404)
 
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
@@ -128,7 +130,7 @@ def test_download_returns_none_when_there_is_no_file(monkeypatch):
 
 
 def test_download_raises_any_other_error(monkeypatch):
-    def urlopen(request, timeout):
+    def urlopen(request, timeout, context=None):
         raise http_error(500)
 
     monkeypatch.setattr("urllib.request.urlopen", urlopen)
@@ -140,7 +142,7 @@ def test_download_raises_any_other_error(monkeypatch):
 def test_download_refuses_a_page_that_is_not_an_image(monkeypatch):
     monkeypatch.setattr(
         "urllib.request.urlopen",
-        lambda request, timeout: FakeResponse(b"<html>Error</html>"),
+        lambda request, timeout, context=None: FakeResponse(b"<html>Error</html>"),
     )
 
     with pytest.raises(ValueError):
