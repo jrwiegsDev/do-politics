@@ -576,3 +576,96 @@ def test_a_holders_role_dates_become_their_term(illinois_offices):
         ("Riley Rep", "2023-01-11", "{[2023-01-11,)}"),
         ("Sam Senator", "2023-01-11", "{[2023-01-11,2027-01-13)}"),
     ]
+
+
+# A senator elected to a curated statewide office. Open States keeps the
+# senate role open; the curated file says when the new office begins.
+SENATOR_ELECTED_TREASURER = ILLINOIS.replace(
+    "holders:\n",
+    f"""\
+  - slug: treasurer
+    title: Treasurer
+    category: statewide
+    seats: 1
+    ballot: party-nominated
+    selection: contested
+    term_years: 4
+    holders_from: curated
+    sources: [https://example.gov/treasurer]
+holders:
+  - id: {SENATOR_ID}
+    office: treasurer
+    name: Sam Senator
+    took_office_on: 2027-01-11
+    terms:
+      - began_on: 2027-01-11
+        ends_on: 2031-01-13
+    sources: [https://example.gov/canvass]
+""",
+)
+
+
+def terms_by_office(conn) -> list[tuple[str, str, str]]:
+    return conn.execute(
+        """
+        SELECT o.slug, s.source, s.terms::text
+        FROM state_officials AS s JOIN state_offices AS o ON o.id = s.office_id
+        WHERE s.person_id = %s
+        ORDER BY lower(s.terms)
+        """,
+        [SENATOR_ID],
+    ).fetchall()
+
+
+def test_an_open_states_role_ends_where_a_curated_office_begins(
+    committing_conn, capsys
+):
+    curated_offices.load(
+        committing_conn, {"il.yaml": SENATOR_ELECTED_TREASURER.encode()}, CURATED_SHA
+    )
+
+    openstates_people.load(committing_conn, ALL, SHA, TODAY)
+
+    # The senate role ends the day the treasurer's term begins, and does not
+    # come back after it.
+    assert terms_by_office(committing_conn) == [
+        ("state-senate", "openstates", "{[2023-01-11,2027-01-11)}"),
+        ("treasurer", "curated", "{[2027-01-11,2031-01-13)}"),
+    ]
+    assert (
+        "IL: Open States roles ended where a curated office begins: Sam Senator"
+        in capsys.readouterr().out
+    )
+
+
+def test_ending_at_a_curated_office_gives_the_same_result_every_night(
+    committing_conn,
+):
+    curated_offices.load(
+        committing_conn, {"il.yaml": SENATOR_ELECTED_TREASURER.encode()}, CURATED_SHA
+    )
+    openstates_people.load(committing_conn, ALL, SHA, TODAY)
+    first = terms_by_office(committing_conn)
+
+    openstates_people.load(committing_conn, ALL, SHA, TODAY)
+
+    assert terms_by_office(committing_conn) == first
+
+
+def test_a_curated_office_before_the_open_states_role_changes_nothing(
+    committing_conn,
+):
+    # Treasurer until the senate role began: no overlap, nothing ends.
+    earlier = SENATOR_ELECTED_TREASURER.replace(
+        "took_office_on: 2027-01-11", "took_office_on: 2019-01-14"
+    ).replace(
+        "began_on: 2027-01-11\n        ends_on: 2031-01-13",
+        "began_on: 2019-01-14\n        ends_on: 2023-01-09",
+    )
+    curated_offices.load(committing_conn, {"il.yaml": earlier.encode()}, CURATED_SHA)
+
+    openstates_people.load(committing_conn, ALL, SHA, TODAY)
+
+    assert ("state-senate", "openstates", "{[2023-01-11,)}") in terms_by_office(
+        committing_conn
+    )
