@@ -22,6 +22,9 @@ from ingest.office_copy import (
     offices_to_write,
     request_params,
     review,
+    revise,
+    rewrite_params,
+    rewrites_due,
     sample,
     search_terms,
     source_text,
@@ -31,6 +34,10 @@ from ingest.office_copy import (
 from ingest.office_prompt import (
     OFFICE_RULES_HEADING,
     PROMPT_VERSION,
+    REDRAFT_SYSTEM_PROMPT,
+    RETRY_SYSTEM_PROMPT,
+    REVISION_PROMPT_VERSION,
+    REVISION_SYSTEM_PROMPT,
     SYSTEM_PROMPT,
     system_prompt,
 )
@@ -509,3 +516,185 @@ def test_quit_stops_without_deciding_the_rest(committing_conn):
         "draft",
         "draft",
     ]
+
+
+# Rewrites from review notes
+
+
+def add_row(
+    conn,
+    office_id,
+    status,
+    what="Does.",
+    note=None,
+    revised_from=None,
+    hours_ago=0,
+) -> int:
+    """Store a description row and return its id; newer rows have smaller hours_ago."""
+    return conn.execute(
+        """
+        INSERT INTO state_office_copy (
+            office_id, sources_hash, source_urls, what_it_does, how_it_reaches_you,
+            model, prompt_version, status, review_note, reviewed_at, input_tokens,
+            output_tokens, cost_usd, generated_at, revised_from)
+        VALUES (%s, %s, %s, %s, 'Reaches.', %s, 'p', %s, %s,
+                CASE WHEN %s = 'draft' THEN NULL
+                     ELSE now() - make_interval(hours => %s) END,
+                1, 1, 0, now() - make_interval(hours => %s), %s)
+        RETURNING id
+        """,
+        [
+            office_id,
+            f"h-{what}-{hours_ago}",
+            [URL],
+            what,
+            OPUS,
+            status,
+            note,
+            status,
+            hours_ago,
+            hours_ago,
+            revised_from,
+        ],
+    ).fetchone()[0]
+
+
+def kinds(conn) -> list[tuple]:
+    return [(row["kind"], row["revised_from"]) for row in rewrites_due(conn)]
+
+
+def test_an_approved_description_with_a_note_is_due_for_a_revision(conn):
+    office_id = add_comptroller(conn)
+    approved = add_row(conn, office_id, "approved", note="Mention audits.")
+
+    assert kinds(conn) == [("revision", approved)]
+
+
+def test_an_approved_description_without_a_note_needs_nothing(conn):
+    office_id = add_comptroller(conn)
+    add_row(conn, office_id, "approved")
+
+    assert kinds(conn) == []
+
+
+def test_each_row_is_rewritten_once(conn):
+    office_id = add_comptroller(conn)
+    approved = add_row(conn, office_id, "approved", note="Shorter.", hours_ago=2)
+    add_row(conn, office_id, "draft", "Revised.", revised_from=approved, hours_ago=1)
+
+    assert kinds(conn) == []
+
+
+def test_a_rejected_draft_is_redrafted_when_nothing_else_stands(conn):
+    office_id = add_comptroller(conn)
+    rejected = add_row(conn, office_id, "rejected", note="Too vague.")
+
+    assert kinds(conn) == [("redraft", rejected)]
+
+
+def test_a_rejected_draft_waits_while_another_draft_stands(conn):
+    office_id = add_comptroller(conn)
+    add_row(conn, office_id, "rejected", hours_ago=2)
+    add_row(conn, office_id, "draft", "Newer.", hours_ago=1)
+
+    assert kinds(conn) == []
+
+
+def test_a_rejected_revision_with_a_note_gets_another_try(conn):
+    office_id = add_comptroller(conn)
+    approved = add_row(conn, office_id, "approved", note="Shorter.", hours_ago=3)
+    revision = add_row(
+        conn, office_id, "rejected", "Too short.", "Keep the audits.", approved, 2
+    )
+
+    assert kinds(conn) == [("retry", revision)]
+
+
+def test_a_rejected_revision_without_a_note_keeps_the_approved_text(conn):
+    office_id = add_comptroller(conn)
+    approved = add_row(conn, office_id, "approved", note="Shorter.", hours_ago=3)
+    add_row(conn, office_id, "rejected", "Too short.", None, approved, 2)
+
+    assert kinds(conn) == []
+
+
+def test_a_revision_quotes_the_approved_text_and_the_note(conn):
+    office_id = add_comptroller(conn)
+    add_row(conn, office_id, "approved", "It pays bills.", note="Mention audits.")
+    [row] = rewrites_due(conn)
+
+    params = rewrite_params(row, OPUS)
+    content = params["messages"][0]["content"]
+
+    assert params["system"] == REVISION_SYSTEM_PROMPT
+    assert '"what_it_does": "It pays bills."' in content
+    assert "<editor_note>\nMention audits.\n</editor_note>" in content
+    assert "<rejected_text>" not in content
+    assert DUTIES.strip() in content
+
+
+def test_a_redraft_quotes_the_rejected_text_and_its_note(conn):
+    office_id = add_comptroller(conn)
+    add_row(conn, office_id, "rejected", "Vague words.", note="Too vague.")
+    [row] = rewrites_due(conn)
+
+    params = rewrite_params(row, OPUS)
+    content = params["messages"][0]["content"]
+
+    assert params["system"] == REDRAFT_SYSTEM_PROMPT
+    assert '"what_it_does": "Vague words."' in content
+    assert "<rejection_note>\nToo vague.\n</rejection_note>" in content
+    assert "<approved_text>" not in content
+
+
+def test_another_try_quotes_both(conn):
+    office_id = add_comptroller(conn)
+    approved = add_row(conn, office_id, "approved", "Old.", "Shorter.", hours_ago=3)
+    add_row(conn, office_id, "rejected", "Too short.", "Keep audits.", approved, 2)
+    [row] = rewrites_due(conn)
+
+    params = rewrite_params(row, OPUS)
+    content = params["messages"][0]["content"]
+
+    assert params["system"] == RETRY_SYSTEM_PROMPT
+    assert "<approved_text>" in content and "<rejected_text>" in content
+    assert "<editor_note>\nShorter.\n</editor_note>" in content
+    assert "<rejection_note>\nKeep audits.\n</rejection_note>" in content
+
+
+def test_revise_stores_each_rewrite_as_a_draft_pointing_back(committing_conn):
+    office_id = add_comptroller(committing_conn)
+    approved = add_row(committing_conn, office_id, "approved", note="Shorter.")
+    committing_conn.commit()
+    rows = rewrites_due(committing_conn)
+
+    revise(committing_conn, fake_client(answers=[answer()]), rows, OPUS, budget=1)
+
+    stored_rows = committing_conn.execute(
+        "SELECT status, revised_from, prompt_version FROM state_office_copy "
+        "WHERE revised_from IS NOT NULL"
+    ).fetchall()
+    assert stored_rows == [("draft", approved, REVISION_PROMPT_VERSION)]
+    assert rewrites_due(committing_conn) == []
+
+
+def test_review_shows_a_revision_with_its_changes_marked(committing_conn, capsys):
+    office_id = add_comptroller(committing_conn)
+    approved = add_row(
+        committing_conn, office_id, "approved", "It pays bills.", "Add audits.", None, 2
+    )
+    add_row(
+        committing_conn,
+        office_id,
+        "draft",
+        "It pays bills and audits.",
+        revised_from=approved,
+        hours_ago=1,
+    )
+    committing_conn.commit()
+
+    review(committing_conn, ask=scripted("s"))
+
+    out = capsys.readouterr().out
+    assert "Revision. Approved" in out and '"Add audits."' in out
+    assert "It pays [-bills.-] {+bills and audits.+}" in out

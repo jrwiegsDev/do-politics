@@ -64,3 +64,30 @@ def system_prompt(policy: str) -> str:
 
 SYSTEM_PROMPT = system_prompt(POLICY_FILE.read_text())
 PROMPT_VERSION = fingerprint(SYSTEM_PROMPT)
+
+REVISION_TASK = """\
+This time the text has already been written and approved. You will also get \
+that approved text, between <approved_text> tags, and an editor's note on it, \
+between <editor_note> tags. Make the change the note asks for and nothing \
+else. Keep every sentence the note does not touch exactly as it is, word for \
+word, in both what_it_does and how_it_reaches_you. When the note gives \
+examples, take them as a guide to what the editor wants, not as words to use. \
+Every rule above still applies to what you change."""
+
+REJECTION_TASK = """\
+An earlier answer for this office was rejected by an editor. You will also get \
+it, between <rejected_text> tags, and the editor's note on why, between \
+<rejection_note> tags, when the editor wrote one. Follow what the note asks, \
+and do not repeat the problems it names. When there is no note, write your \
+answer fresh instead of rewording the rejected one. Every rule above still \
+applies."""
+
+# As for bills: a revision rewrites approved text to a note; a redraft
+# replaces a rejected draft when nothing approved stands for the office; another
+# try at a revision replaces a rejected revision of approved text.
+REVISION_SYSTEM_PROMPT = f"{SYSTEM_PROMPT}\n\n{REVISION_TASK}"
+REDRAFT_SYSTEM_PROMPT = f"{SYSTEM_PROMPT}\n\n{REJECTION_TASK}"
+RETRY_SYSTEM_PROMPT = f"{REVISION_SYSTEM_PROMPT}\n\n{REJECTION_TASK}"
+REVISION_PROMPT_VERSION = fingerprint(REVISION_SYSTEM_PROMPT)
+REDRAFT_PROMPT_VERSION = fingerprint(REDRAFT_SYSTEM_PROMPT)
+RETRY_PROMPT_VERSION = fingerprint(RETRY_SYSTEM_PROMPT)

@@ -449,6 +449,14 @@ TZ=America/Chicago uv run --no-sync python -m ingest.office_copy review
 ```
 `a` approves, `r` rejects, `v` prints the text the draft was written from, `s` skips, `q` stops; after `a` or `r`, a note or Enter for none. Each decision is saved as it is made.
 
+Notes are acted on by `revise`, which needs the key: in a `render ssh dopolitics` session, `read -rs ANTHROPIC_API_KEY`, `export ANTHROPIC_API_KEY`, then
+
+```
+uv run --no-sync python -m ingest.office_copy revise --budget 1
+```
+
+It rewrites each approved description that has a note, and each rejected one with nothing else standing for its office, printing each with its changes marked; review them the same way. `unset ANTHROPIC_API_KEY` afterwards.
+
 Run steps 1 to 8 again after the research session adds or changes sources: only offices whose text changed are written again.
 
 ## January 3, 2027: a new Congress
