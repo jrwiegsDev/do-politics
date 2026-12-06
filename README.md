@@ -268,6 +268,24 @@ Each state is rebuilt in its own transaction and recorded as its own run: the ro
 uv run --env-file .env python -m ingest.built_districts
 ```
 
+### State court and commission maps
+
+Four maps split counties or parishes by precinct, so they cannot be built from counties: Louisiana's Public Service Commission and Supreme Court, and Nebraska's Public Service Commission and Supreme Court. `ingest/state_maps.py` loads each from the shapefile the state itself publishes, listed in `MAPS` with the law that makes that file the map:
+
+| Map | Published by | The law |
+|---|---|---|
+| Louisiana Public Service Commission (5 districts) | Louisiana Legislature, `HB2_PSC_221ES.zip` | Act 2 of the 2022 First Extraordinary Session; R.S. 45:1161.4 |
+| Louisiana Supreme Court (7) | Louisiana Legislature, `Act_7_-__RS_(2024)_-_LASC.zip` | Act 7 of the 2024 Regular Session; R.S. 13:101.2 |
+| Nebraska Public Service Commission (5) | Nebraska Secretary of State, `PSC21-39001.zip` | Neb. Rev. Stat. 75-101.01: the districts "are designated and established by maps identified and labeled as maps PSC21-39001" |
+| Nebraska Supreme Court (6) | Nebraska Secretary of State, `SUP21-39001.zip` | Neb. Rev. Stat. 24-201.02: likewise, maps SUP21-39001 |
+
+Each file is the law's own map, and DoPolitics uses it only to answer which district an address is in; the files themselves are not republished. Each is downloaded and read in memory, never unpacked to disk. Its projection must be NAD83 longitude and latitude, the same as the Census maps, or it is refused rather than stored in the wrong place; its districts are numbered as holders write them (`2`, `2.0` and `02` are all `2`), a district listed twice is refused, and so is a shape PostGIS calls invalid. Each map is replaced whole as one recorded run (`source` `state-shapefile:<file>`, which the builder never touches), and a map state-officeholders lists county parts for is refused, since the builder owns it. Each starts on 2025-01-01, as the other maps do. On 2026-12-06 each of the four covered its whole state with no overlap, and Nebraska's Chief Justice, a seat the whole state elects, shows beside each district's justice.
+
+```
+uv run --env-file .env python -m ingest.state_maps
+uv run --env-file .env python -m ingest.state_maps --map LA/supreme-court
+```
+
 ## Officials
 
 The `officials` table (`migrations/versions/0003_officials.py`) holds one row per sitting member of Congress: name, party, chamber, state, term dates and DC office contacts (phone, address, website, and a contact form where one is published). `leadership_titles` (`migrations/versions/0010_leadership_titles.py`) lists the party and chamber leadership roles a member holds today, such as "Speaker of the House", read from the same file; most members have none. A vacant seat has no row, so the app can say a seat is vacant instead of showing a placeholder.
@@ -828,6 +846,8 @@ After that, `git commit` runs the checks first and stops if one fails, so a mist
 |---|---|
 | [Census Geocoder](https://geocoding.geo.census.gov/) | Address to coordinates |
 | [Census TIGER/Line](https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html) | District and county boundaries |
+| [Louisiana Legislature redistricting](https://redist.legis.la.gov/) | Louisiana's Public Service Commission and Supreme Court district maps, as adopted by Act 2 (2022) and Act 7 (2024) |
+| [Nebraska Secretary of State district maps](https://sos.nebraska.gov/elections/district-subdivision-maps) | Nebraska's Public Service Commission and Supreme Court district maps, PSC21-39001 and SUP21-39001, named in statute as the maps that establish the districts |
 | [unitedstates/congress-legislators](https://github.com/unitedstates/congress-legislators) | Current and former members, IDs, office contacts |
 | [Congress.gov API](https://api.congress.gov/) | Bills, actions, official summaries, photos the project below lacks |
 | [unitedstates/images](https://github.com/unitedstates/images) | Members' photos (public domain) |
