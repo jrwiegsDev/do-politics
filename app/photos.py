@@ -1,4 +1,6 @@
-"""Find a member's stored photo, and tell whether a browser already has it."""
+"""Find a member's or a state official's stored photo, and tell whether a browser already has it."""
+
+from uuid import UUID
 
 import psycopg
 
@@ -16,6 +18,24 @@ def find_photo(conn: psycopg.Connection, bioguide_id: str) -> tuple[bytes, str] 
         return None
     image, sha256 = row
     return bytes(image), sha256
+
+
+FIND_STATE_PHOTO_SQL = """
+SELECT image, sha256, content_type
+FROM state_photos
+WHERE person_id = %(person_id)s;
+"""
+
+
+def find_state_photo(
+    conn: psycopg.Connection, person_id: UUID
+) -> tuple[bytes, str, str] | None:
+    """Return a state official's photo, its SHA-256 and its type, or None if none is stored."""
+    row = conn.execute(FIND_STATE_PHOTO_SQL, {"person_id": person_id}).fetchone()
+    if row is None:
+        return None
+    image, sha256, content_type = row
+    return bytes(image), sha256, content_type
 
 
 def etag_for(sha256: str) -> str:

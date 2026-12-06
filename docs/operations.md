@@ -402,6 +402,19 @@ Louisiana's and Nebraska's Public Service Commission and Supreme Court maps come
 4. `python -m ingest.state_maps` (four small downloads; one line per map, such as "LA/supreme-court: 7 districts loaded (...)"; a failed map keeps the rows it had while the rest load)
 5. `exit`
 
+### Loading state legislators' photos in production
+
+Photos of state legislators come from Wikimedia Commons through Wikidata (README, "State legislators' photos"). No job runs this yet, so load them by hand from an ephemeral copy, after the state offices job has loaded the legislators:
+
+1. `render ssh dopolitics --ephemeral`
+2. `cd /opt/render/project/src`
+3. `uv sync --frozen --no-dev`
+4. `python -m ingest.state_photos --dry-run` (a minute or two; reports how many legislators matched and why the rest did not, and stores nothing)
+5. `python -m ingest.state_photos` (the first run downloads every photo, one at a time with a pause, as Wikimedia asks: about 20 minutes. It ends with a tally: about 1,270 stored and 470 "public domain without a provable reason" on 2026-12-06. A later run downloads only changed photos.)
+6. `exit`
+
+A failed download keeps whatever photo that person had; run it again to retry.
+
 ### When the state offices job fails on a state file
 
 The job shows **Failed run**, and its **Logs** have a line such as:

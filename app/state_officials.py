@@ -32,9 +32,12 @@ SELECT EXISTS (
 FIND_STATE_OFFICIALS_SQL = """
 SELECT office.category, office.title, office.ballot, holder.person_id, holder.name,
        holder.party, holder.seat_label, office.id AS office_id, office.slug,
-       office.district_chamber
+       office.district_chamber,
+       CASE WHEN photo.person_id IS NOT NULL
+            THEN '/photos/state/' || holder.person_id END AS photo_path
 FROM state_offices AS office
 JOIN state_officials AS holder ON holder.office_id = office.id
+LEFT JOIN state_photos AS photo ON photo.person_id = holder.person_id
 WHERE office.state_fips = %(state_fips)s
   AND holder.terms @> %(on_date)s::date
   AND (
@@ -104,6 +107,10 @@ SELECT holder.person_id, holder.name, holder.party, holder.seat_label,
        office.id AS office_id, office.state_fips, office.title, office.category,
        office.ballot, office.selection, office.term_years,
        office.source_urls AS office_sources,
+       CASE WHEN photo.person_id IS NOT NULL
+            THEN '/photos/state/' || holder.person_id END AS photo_path,
+       photo.credit AS photo_credit, photo.license AS photo_license,
+       photo.license_url AS photo_license_url, photo.source_url AS photo_page,
        (
            SELECT upper(term)
            FROM unnest(holder.terms) AS term
@@ -128,6 +135,7 @@ LEFT JOIN state_contacts AS for_person
 LEFT JOIN state_contacts AS for_office
        ON for_office.office_id = office.id
       AND for_office.person_id IS NULL
+LEFT JOIN state_photos AS photo ON photo.person_id = holder.person_id
 WHERE holder.person_id = %(person_id)s
   AND holder.terms @> %(on_date)s::date
 ORDER BY office.id

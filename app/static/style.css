@@ -465,10 +465,22 @@ a:focus-visible {
   font-size: 0.875rem;
 }
 
-.photo-credit {
-  margin: 0.25rem 0 0;
+/* A state official's photo with "Photo credit" under it, small and muted so
+   it takes one short line. Its tooltip (.tip-text, below) opens just under
+   that line from the photo's left edge, so on a phone it stays on screen. */
+.photo-with-credit {
+  position: relative;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.tip-trigger.photo-credit {
   color: var(--muted);
   font-size: 0.8125rem;
+  font-weight: 400;
 }
 
 /* A name, or a vote's bill, is a button that looks like a link: it does

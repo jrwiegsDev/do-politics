@@ -439,6 +439,7 @@ def test_every_loader_that_fetches_sets_up_its_log_lines():
         "photos.py",
         "state_legislative_districts.py",
         "state_maps.py",
+        "state_photos.py",
         "votes.py",
     ]
     assert missing == []

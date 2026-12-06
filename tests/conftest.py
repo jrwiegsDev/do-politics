@@ -115,6 +115,7 @@ def committing_conn(conn):
     conn.execute("DELETE FROM state_source_pages")
     conn.execute("DELETE FROM state_district_names")
     conn.execute("DELETE FROM state_district_parts")
+    conn.execute("DELETE FROM state_photos")
     conn.execute("DELETE FROM districts WHERE level = 'county'")
     # Court and commission maps; the Illinois legislative maps stay.
     conn.execute(
