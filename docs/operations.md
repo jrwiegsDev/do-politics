@@ -380,6 +380,18 @@ Loading the same map again updates its rows in place (an upsert on level, chambe
 
 When the Census keeps refusing one file of the newest release but serves the release before it, and that chamber's map did not change between them, load the older release with `--vintage 2025`: it takes effect from the same first date, so loading the newest file later replaces its rows. Missouri's house is loaded this way (the Census still refused `tl_2026_29_sldl.zip` on 2026-12-04 while serving every other file). Once that file serves again, check it with `--state 29 --chamber lower --compare 2025 2026`, then load it.
 
+### Loading county maps in production
+
+Courts and commissions elected by districts of whole counties are built from county shapes (README, "County maps"). Load them once, and again only for a new Census release, from an ephemeral copy:
+
+1. `render ssh dopolitics --ephemeral`
+2. `cd /opt/render/project/src`
+3. `uv sync --frozen --no-dev`
+4. `python -m ingest.counties` (one 83 MB download, under a minute; it ends with "3143 counties loaded from tl_2026_us_county")
+5. `exit`
+
+Loading again updates the same rows in place.
+
 ### When the state offices job fails on a state file
 
 The job shows **Failed run**, and its **Logs** have a line such as:

@@ -114,6 +114,7 @@ def committing_conn(conn):
     conn.execute("DELETE FROM state_offices")
     conn.execute("DELETE FROM state_source_pages")
     conn.execute("DELETE FROM state_district_names")
+    conn.execute("DELETE FROM districts WHERE level = 'county'")
     conn.execute("DELETE FROM ingestion_runs WHERE id > %s", [last_run_id])
     conn.commit()
 

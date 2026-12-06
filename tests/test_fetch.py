@@ -430,6 +430,7 @@ def test_every_loader_that_fetches_sets_up_its_log_lines():
     assert sorted(path.name for path in loaders) == [
         "bills.py",
         "congressional_districts.py",
+        "counties.py",
         "curated_offices.py",
         "members.py",
         "office_sources.py",
