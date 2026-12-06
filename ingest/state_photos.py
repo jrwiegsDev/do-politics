@@ -1,4 +1,11 @@
-"""Load photos of state legislators from Wikimedia Commons, found through Wikidata.
+"""Load photos of state officials: from official state sites, then from Wikimedia Commons.
+
+An official's photo comes first from the state's own site when the site's
+terms, recorded in state-officeholders, let a public website show it: an
+official portrait listed there, or the image Open States lists on a host
+whose terms cover every photo. Each file passes robots.txt and is decoded
+and, unless its terms forbid altering it, scaled down (see prepare()).
+Anyone without one gets a Commons photo, found through Wikidata as below.
 
 Usage:
     uv run --env-file .env python -m ingest.state_photos
@@ -31,21 +38,25 @@ this site, so a visitor's browser never asks Wikimedia for anything.
 
 import argparse
 import hashlib
+import io
 import json
 import re
 import unicodedata
 import urllib.parse
 import urllib.request
+import warnings
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from itertools import batched
 from time import sleep
 
+from PIL import Image, ImageOps, UnidentifiedImageError
 from psycopg.rows import dict_row
 
 from ingest.db import connect
 from ingest.fetch import read_url
 from ingest.logs import configure_logging
+from ingest.office_sources import Robots
 from ingest.plain_text import html_to_text
 from ingest.runs import record_run
 from ingest.states import FIPS_BY_POSTAL, NAME_BY_FIPS, NON_VOTING
@@ -66,6 +77,22 @@ COMMONS_BATCH = 50
 # Wikimedia asks automated clients to send requests one at a time, with a
 # pause; a full run downloads a couple of thousand small images.
 PAUSE_SECONDS = 0.25
+
+# Official sites serve their original files, some over 10 MB, which are
+# scaled down here unless their terms forbid altering them.
+OFFICIAL_MAX_BYTES = 20_000_000
+# A state site gets one request at a time with a longer pause than Commons.
+OFFICIAL_PAUSE_SECONDS = 1.0
+# Pillow refuses to decode a picture larger than this, so a small file that
+# claims to be enormous (a "decompression bomb") can't exhaust memory.
+MAX_PIXELS = 50_000_000
+JPEG_QUALITY = 85
+
+# How each kind of official terms reads on the tile.
+OFFICIAL_LICENSE = {
+    "public-domain": "Public domain",
+    "permission-with-conditions": "Used with permission",
+}
 
 JPEG_SIGNATURE = b"\xff\xd8\xff"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
@@ -157,18 +184,44 @@ WHERE office.category = 'legislature'
   AND holder.terms @> CURRENT_DATE;
 """
 
+# Each official serving today who has an official portrait listed in
+# state-officeholders, or an image from Open States, once per office.
+OFFICIALS_SQL = """
+SELECT holder.person_id::text AS person_id, holder.name, holder.office_id,
+       office.state_fips, office.slug,
+       portrait.url AS portrait_url, portrait.page AS portrait_page,
+       portrait.credit AS portrait_credit, holder.image_url AS openstates_image
+FROM state_officials AS holder
+JOIN state_offices AS office ON office.id = holder.office_id
+LEFT JOIN state_official_photos AS portrait
+       ON portrait.office_id = holder.office_id
+      AND portrait.person_id = holder.person_id
+WHERE holder.terms @> CURRENT_DATE
+  AND (portrait.id IS NOT NULL OR holder.image_url IS NOT NULL)
+ORDER BY holder.person_id, portrait.id IS NULL, holder.office_id;
+"""
+
+# Each office's photo terms, from state-officeholders.
+TERMS_SQL = """
+SELECT office_id, hosts, classification, license, license_url, credit,
+       notice_email, no_alterations, covers_all_photos, terms_url
+FROM state_photo_terms;
+"""
+
 STORED_SQL = """
-SELECT person_id, image_url FROM state_photos WHERE source = 'commons';
+SELECT person_id::text, image_url FROM state_photos;
 """
 
 UPSERT_SQL = """
 INSERT INTO state_photos
     (person_id, image, content_type, sha256, source, source_url, image_url,
-     license, license_url, credit, wikidata_id, matched_on, updated_at)
+     license, license_url, credit, wikidata_id, matched_on, terms_url,
+     notice_email, no_alterations, updated_at)
 VALUES
-    (%(person_id)s, %(image)s, %(content_type)s, %(sha256)s, 'commons',
+    (%(person_id)s, %(image)s, %(content_type)s, %(sha256)s, %(source)s,
      %(source_url)s, %(image_url)s, %(license)s, %(license_url)s, %(credit)s,
-     %(wikidata_id)s, %(matched_on)s, now())
+     %(wikidata_id)s, %(matched_on)s, %(terms_url)s, %(notice_email)s,
+     %(no_alterations)s, now())
 ON CONFLICT (person_id) DO UPDATE SET
     image = EXCLUDED.image,
     content_type = EXCLUDED.content_type,
@@ -181,22 +234,42 @@ ON CONFLICT (person_id) DO UPDATE SET
     credit = EXCLUDED.credit,
     wikidata_id = EXCLUDED.wikidata_id,
     matched_on = EXCLUDED.matched_on,
+    terms_url = EXCLUDED.terms_url,
+    notice_email = EXCLUDED.notice_email,
+    no_alterations = EXCLUDED.no_alterations,
     updated_at = now();
 """
 
-# The same photo again: only its license facts and match are refreshed.
+# The same photo again: only what proves it may be shown is refreshed.
 REFRESH_SQL = """
 UPDATE state_photos
-SET source_url = %(source_url)s, license = %(license)s,
+SET source = %(source)s, source_url = %(source_url)s, license = %(license)s,
     license_url = %(license_url)s, credit = %(credit)s,
-    wikidata_id = %(wikidata_id)s, matched_on = %(matched_on)s, updated_at = now()
+    wikidata_id = %(wikidata_id)s, matched_on = %(matched_on)s,
+    terms_url = %(terms_url)s, notice_email = %(notice_email)s,
+    no_alterations = %(no_alterations)s, updated_at = now()
 WHERE person_id = %(person_id)s;
 """
 
 DELETE_SQL = """
-DELETE FROM state_photos
-WHERE source = 'commons' AND NOT (person_id = ANY (%(keep)s));
+DELETE FROM state_photos WHERE NOT (person_id = ANY (%(keep)s));
 """
+
+
+@dataclass(frozen=True)
+class Official:
+    """An official's photo on a state site whose own terms let this site show it."""
+
+    person_id: str
+    url: str  # the image file
+    page: str  # the official page offering it, or the file itself
+    credit: str | None
+    terms: dict  # the state_photo_terms row that covers it
+    matched_on: str  # 'official portrait, www.ncleg.gov'
+
+
+class Refused(Exception):
+    """A downloaded official photo that can't be stored; the message says why."""
 
 
 @dataclass(frozen=True)
@@ -337,6 +410,192 @@ def match(
     return list(matches.values()), reasons
 
 
+def host_of(url: str) -> str | None:
+    return urllib.parse.urlsplit(url).hostname
+
+
+def covering(terms: list[dict], url: str, all_photos: bool) -> dict | None:
+    """Return the terms whose hosts include the image's own host, or None.
+
+    With all_photos, only terms that cover every photo on their hosts count:
+    an Open States image is shown only where the terms say so outright.
+    """
+    host = host_of(url)
+    for entry in terms:
+        if host in entry["hosts"] and (entry["covers_all_photos"] or not all_photos):
+            return entry
+    return None
+
+
+def officials_from(rows: list[dict], terms_rows: list[dict]) -> list[Official]:
+    """Choose each official's photo from a state site, at most one per person.
+
+    An official portrait listed in state-officeholders comes first; then the
+    image Open States lists, only on a host whose terms cover every photo.
+    Either way the image file's own host must be covered for that office.
+    """
+    by_office = defaultdict(list)
+    for entry in terms_rows:
+        by_office[entry["office_id"]].append(entry)
+    chosen: dict[str, Official] = {}
+    for row in rows:
+        if row["person_id"] in chosen:
+            continue
+        terms = by_office[row["office_id"]]
+        portrait = row["portrait_url"]
+        image = row["openstates_image"]
+        if portrait and (entry := covering(terms, portrait, all_photos=False)):
+            chosen[row["person_id"]] = Official(
+                person_id=row["person_id"],
+                url=portrait,
+                page=row["portrait_page"],
+                credit=row["portrait_credit"] or entry["credit"],
+                terms=entry,
+                matched_on=f"official portrait, {host_of(portrait)}",
+            )
+        elif (
+            image
+            and image.startswith("https://")
+            and (entry := covering(terms, image, all_photos=True))
+        ):
+            chosen[row["person_id"]] = Official(
+                person_id=row["person_id"],
+                url=image,
+                page=image,
+                credit=entry["credit"],
+                terms=entry,
+                matched_on=f"Open States image, {host_of(image)}",
+            )
+    return list(chosen.values())
+
+
+def image_type(body: bytes) -> str:
+    if body.startswith(JPEG_SIGNATURE):
+        return "image/jpeg"
+    if body.startswith(PNG_SIGNATURE):
+        return "image/png"
+    raise Refused("official photo is not a JPEG or PNG")
+
+
+def prepare(body: bytes, no_alterations: bool) -> tuple[bytes, str]:
+    """Return the photo to store and its type, or raise Refused.
+
+    A photo whose terms forbid altering it is stored exactly as published,
+    so it must already be under the size limit. Any other photo is stored
+    as published when it is small enough, else scaled to THUMB_WIDTH and
+    saved as a JPEG. Every file is decoded first, so a damaged or hostile
+    one is refused before it is stored.
+    """
+    content_type = image_type(body)
+    if no_alterations and len(body) > MAX_BYTES:
+        raise Refused("photo that may not be altered is over 1 MB")
+    Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+    try:
+        with warnings.catch_warnings():
+            # Pillow only warns between MAX_PIXELS and twice that; refuse those too.
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(body)) as picture:
+                picture.load()
+                if no_alterations or (
+                    len(body) <= MAX_BYTES and picture.width <= THUMB_WIDTH
+                ):
+                    return body, content_type
+                upright = ImageOps.exif_transpose(picture)
+                upright.thumbnail((THUMB_WIDTH, THUMB_WIDTH * 4))
+                if upright.mode != "RGB":
+                    # A transparent PNG gets a white background, not a black one.
+                    flat = Image.new("RGB", upright.size, "white")
+                    rgba = upright.convert("RGBA")
+                    flat.paste(rgba, mask=rgba.getchannel("A"))
+                    upright = flat
+                scaled = io.BytesIO()
+                upright.save(scaled, "JPEG", quality=JPEG_QUALITY, optimize=True)
+    except (
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        UnidentifiedImageError,
+        OSError,
+    ) as exc:
+        raise Refused("official photo could not be read") from exc
+    if scaled.tell() > MAX_BYTES:
+        raise Refused("official photo is over 1 MB even when scaled")
+    return scaled.getvalue(), "image/jpeg"
+
+
+def official_row(found: Official) -> dict:
+    """The state_photos fields that prove an official photo may be shown."""
+    terms = found.terms
+    return {
+        "person_id": found.person_id,
+        "source": "state",
+        "source_url": found.page,
+        "image_url": found.url,
+        "license": terms["license"]
+        or OFFICIAL_LICENSE.get(terms["classification"], "Used with permission"),
+        "license_url": terms["license_url"],
+        "credit": found.credit,
+        "wikidata_id": None,
+        "matched_on": found.matched_on,
+        "terms_url": terms["terms_url"],
+        "notice_email": terms["notice_email"],
+        "no_alterations": terms["no_alterations"],
+    }
+
+
+def load_officials(
+    conn, officials: list[Official], stored: dict[str, str], tally: Counter
+) -> set[str]:
+    """Store each official's photo from a state site. Returns the people kept.
+
+    A photo robots.txt closes, one that fails to download, and one that
+    can't be stored are counted; that person may still get a Commons photo,
+    unless a failed download leaves them the photo they had.
+    """
+    robots = Robots()
+    robots.prime([found.url for found in officials])
+    kept = set()
+    for found in officials:
+        if why := robots.refused(found.url):
+            # "robots.txt disallows this page for DoPolitics", or "robots.txt
+            # could not be read" when a site's robots.txt can't be fetched.
+            tally[f"official photo skipped: {why}"] += 1
+            continue
+        row = official_row(found)
+        if stored.get(found.person_id) == found.url:
+            conn.execute(REFRESH_SQL, row)
+            kept.add(found.person_id)
+            tally["official unchanged"] += 1
+            continue
+        request = urllib.request.Request(found.url, headers={"User-Agent": USER_AGENT})
+        try:
+            body = read_url(request, TIMEOUT_SECONDS, OFFICIAL_MAX_BYTES).body
+        except Exception as exc:  # noqa: BLE001
+            tally["official download failed"] += 1
+            print(f"  {found.matched_on}: {exc}")
+            if found.person_id in stored:
+                kept.add(found.person_id)
+            continue
+        finally:
+            sleep(OFFICIAL_PAUSE_SECONDS)
+        try:
+            image, content_type = prepare(body, found.terms["no_alterations"])
+        except Refused as reason:
+            tally[str(reason)] += 1
+            continue
+        conn.execute(
+            UPSERT_SQL,
+            {
+                **row,
+                "image": image,
+                "content_type": content_type,
+                "sha256": hashlib.sha256(image).hexdigest(),
+            },
+        )
+        kept.add(found.person_id)
+        tally["official stored"] += 1
+    return kept
+
+
 def fetch_json(url: str) -> dict:
     """Download a Wikimedia API answer as JSON."""
     request = urllib.request.Request(
@@ -432,22 +691,28 @@ def download_image(url: str) -> tuple[bytes, str]:
 
 
 def load(conn, dry_run: bool = False) -> Counter:
-    """Match, then store each matched photo, as one recorded run. Returns the tally."""
+    """Store each official's photo, as one recorded run. Returns the tally.
+
+    A photo from a state site whose terms allow it comes first; anyone
+    without one gets a Commons photo when the match is certain.
+    """
     with conn.cursor(row_factory=dict_row) as cur:
         holders = cur.execute(HOLDERS_SQL).fetchall()
+        officials = officials_from(
+            cur.execute(OFFICIALS_SQL).fetchall(), cur.execute(TERMS_SQL).fetchall()
+        )
     matches, tally = match(holders, candidates_from(query_wikidata()))
     tally["legislators"] = len({str(h["person_id"]) for h in holders})
     tally["matched"] = len(matches)
+    tally["official photos to fetch"] = len(officials)
     if dry_run:
         return tally
 
-    with record_run(conn, JOB, "wikidata, commons") as run:
-        stored = {
-            str(person_id): image_url
-            for person_id, image_url in conn.execute(STORED_SQL)
-        }
+    with record_run(conn, JOB, "state sites, wikidata, commons") as run:
+        stored = dict(conn.execute(STORED_SQL).fetchall())
+        kept = load_officials(conn, officials, stored, tally)
+        matches = [found for found in matches if found.person_id not in kept]
         files = commons_files(sorted({m.file_name for m in matches}))
-        kept = []
         for found in matches:
             info = files.get(found.file_name)
             if info is None:
@@ -460,12 +725,16 @@ def load(conn, dry_run: bool = False) -> Counter:
             row = {
                 **facts,
                 "person_id": found.person_id,
+                "source": "commons",
                 "wikidata_id": found.item,
                 "matched_on": found.matched_on,
+                "terms_url": None,
+                "notice_email": None,
+                "no_alterations": False,
             }
             if stored.get(found.person_id) == facts["image_url"]:
                 conn.execute(REFRESH_SQL, row)
-                kept.append(found.person_id)
+                kept.add(found.person_id)
                 tally["unchanged"] += 1
                 continue
             try:
@@ -475,7 +744,7 @@ def load(conn, dry_run: bool = False) -> Counter:
                 tally["download failed"] += 1
                 print(f"  {found.matched_on}: {exc}")
                 if found.person_id in stored:
-                    kept.append(found.person_id)
+                    kept.add(found.person_id)
                 continue
             conn.execute(
                 UPSERT_SQL,
@@ -486,11 +755,11 @@ def load(conn, dry_run: bool = False) -> Counter:
                     "sha256": hashlib.sha256(image).hexdigest(),
                 },
             )
-            kept.append(found.person_id)
+            kept.add(found.person_id)
             tally["stored"] += 1
             sleep(PAUSE_SECONDS)
-        # A legislator no longer matched, or no longer serving, loses the photo.
-        tally["removed"] = conn.execute(DELETE_SQL, {"keep": kept}).rowcount
+        # Anyone no longer matched, or no longer serving, loses the photo.
+        tally["removed"] = conn.execute(DELETE_SQL, {"keep": list(kept)}).rowcount
         run.rows_loaded = len(kept)
     return tally
 

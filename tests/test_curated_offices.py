@@ -722,6 +722,112 @@ def test_contacts_are_replaced_on_each_load(committing_conn):
     assert rows(committing_conn, "SELECT count(*) FROM state_contacts") == [(0,)]
 
 
+# The comptroller's portrait sits on the comptroller's own site; the
+# governor's comes from the photos list, as Open States supplies governors.
+COMPTROLLER_WITH_PHOTO = COMPTROLLER_HOLDER.replace(
+    "    sources:\n",
+    "    photo:\n"
+    "      url: https://www.comptroller.example.gov/alex.jpg\n"
+    "      page: https://www.comptroller.example.gov/about\n"
+    "      credit: Office of the Comptroller\n"
+    "    sources:\n",
+    1,
+)
+PHOTO_TERMS = """\
+photo_terms:
+  - hosts: [www.comptroller.example.gov, www.governor.example.gov]
+    offices: [comptroller, governor]
+    classification: permission-with-conditions
+    conditions: Free for noncommercial use, unaltered.
+    noncommercial_only: true
+    no_alterations: true
+    notice_email: webmaster@example.gov
+    terms_url: https://www.comptroller.example.gov/terms
+    quote: Photos may be used for noncommercial purposes.
+    read_on: 2026-12-06
+photos:
+  - office: governor
+    person: ocd-person/db3adc7a-d2f8-4e61-a017-bf5d3804ba33
+    url: https://www.governor.example.gov/casey.jpg
+    page: https://www.governor.example.gov/bio
+"""
+
+
+def with_photos() -> bytes:
+    file = illinois(offices=(COMPTROLLER, GOVERNOR), holders=(COMPTROLLER_WITH_PHOTO,))
+    return (file + PHOTO_TERMS).encode()
+
+
+def test_photo_terms_are_stored_once_per_office_they_cover(committing_conn):
+    curated_offices.load(committing_conn, {"il.yaml": with_photos()}, SHA)
+
+    terms = rows(
+        committing_conn,
+        """
+        SELECT o.slug, t.hosts, t.classification, t.noncommercial_only,
+               t.no_alterations, t.covers_all_photos, t.notice_email, t.terms_url,
+               t.source
+        FROM state_photo_terms AS t JOIN state_offices AS o ON o.id = t.office_id
+        ORDER BY o.slug
+        """,
+    )
+    hosts = ["www.comptroller.example.gov", "www.governor.example.gov"]
+    terms_url = "https://www.comptroller.example.gov/terms"
+    assert terms == [
+        (
+            slug,
+            hosts,
+            "permission-with-conditions",
+            True,
+            True,
+            False,
+            "webmaster@example.gov",
+            terms_url,
+            SHA,
+        )
+        for slug in ("comptroller", "governor")
+    ]
+
+
+def test_curated_and_open_states_portraits_are_stored(committing_conn):
+    curated_offices.load(committing_conn, {"il.yaml": with_photos()}, SHA)
+
+    portraits = rows(
+        committing_conn,
+        """
+        SELECT o.slug, p.person_id::text, p.url, p.page, p.credit
+        FROM state_official_photos AS p JOIN state_offices AS o ON o.id = p.office_id
+        ORDER BY o.slug
+        """,
+    )
+    assert portraits == [
+        (
+            "comptroller",
+            COMPTROLLER_ID,
+            "https://www.comptroller.example.gov/alex.jpg",
+            "https://www.comptroller.example.gov/about",
+            "Office of the Comptroller",
+        ),
+        (
+            "governor",
+            "db3adc7a-d2f8-4e61-a017-bf5d3804ba33",
+            "https://www.governor.example.gov/casey.jpg",
+            "https://www.governor.example.gov/bio",
+            None,
+        ),
+    ]
+
+
+def test_photo_terms_and_portraits_are_replaced_on_each_load(committing_conn):
+    curated_offices.load(committing_conn, {"il.yaml": with_photos()}, SHA)
+    without = illinois(offices=(COMPTROLLER, GOVERNOR), holders=(COMPTROLLER_HOLDER,))
+
+    curated_offices.load(committing_conn, {"il.yaml": without.encode()}, SHA)
+
+    assert rows(committing_conn, "SELECT count(*) FROM state_photo_terms") == [(0,)]
+    assert rows(committing_conn, "SELECT count(*) FROM state_official_photos") == [(0,)]
+
+
 PINNED_SHA = "c" * 40
 # Written for rules DoPolitics doesn't have yet: a field the pinned rules don't know.
 NEWER_RULES = ILLINOIS.replace("state: IL\n", "state: IL\nnewer_field: true\n")

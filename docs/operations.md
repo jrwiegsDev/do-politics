@@ -402,18 +402,18 @@ Louisiana's and Nebraska's Public Service Commission and Supreme Court maps come
 4. `python -m ingest.state_maps` (four small downloads; one line per map, such as "LA/supreme-court: 7 districts loaded (...)"; a failed map keeps the rows it had while the rest load)
 5. `exit`
 
-### Loading state legislators' photos in production
+### Loading state officials' photos in production
 
-Photos of state legislators come from Wikimedia Commons through Wikidata (README, "State legislators' photos"). No job runs this yet, so load them by hand from an ephemeral copy, after the state offices job has loaded the legislators:
+State officials' photos come from official state sites whose terms allow it, then from Wikimedia Commons through Wikidata (README, "State officials' photos"). No job runs this yet, so load them by hand from an ephemeral copy. The photo terms, official portraits and Open States images reach the database only through the state offices job, so `load-state-officials` must have run on the current code first: after a deploy that changes them, wait for the nightly run (07:30 UTC) or use **Trigger Run** on that job.
 
 1. `render ssh dopolitics --ephemeral`
 2. `cd /opt/render/project/src`
 3. `uv sync --frozen --no-dev`
-4. `python -m ingest.state_photos --dry-run` (a minute or two; reports how many legislators matched and why the rest did not, and stores nothing)
-5. `python -m ingest.state_photos` (the first run downloads every photo, one at a time with a pause, as Wikimedia asks: about 20 minutes. It ends with a tally: about 1,270 stored and 470 "public domain without a provable reason" on 2026-12-06. A later run downloads only changed photos.)
+4. `python -m ingest.state_photos --dry-run` (a minute or two; reports how many legislators matched on Commons, why the rest did not, and how many official photos there are to fetch; stores nothing. On 2026-12-06 locally: 424 official photos to fetch.)
+5. `python -m ingest.state_photos` (official photos first, one file a second, then Commons; about 10 minutes when most Commons photos are unchanged. It ends with a tally: on 2026-12-06 locally, 363 "official stored", 1,189 Commons photos kept, and lines such as "official photo skipped: robots.txt could not be read" (Michigan House, whose server doesn't send its full certificate chain) and "photo that may not be altered is over 1 MB". A later run downloads only changed photos.)
 6. `exit`
 
-A failed download keeps whatever photo that person had; run it again to retry.
+A failed download keeps whatever photo that person had; run it again to retry. A person whose official photo can't be stored gets a Commons photo instead, when there is one.
 
 ### When the state offices job fails on a state file
 

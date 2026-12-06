@@ -128,6 +128,7 @@ def test_lookup_also_returns_the_state_officials(client, conn, monkeypatch):
         "party": "Democrat",
         "seat_label": None,
         "photo_path": None,
+        "photo_whole": False,
     }
     assert [o["name"] for o in body["state_officials"]["statewide"]] == [
         "Harper Governor"

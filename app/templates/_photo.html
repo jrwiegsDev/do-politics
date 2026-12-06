@@ -3,10 +3,12 @@
    Congress's is found by their Bioguide ID. The name is
    always printed beside it, so the alt text is empty: a screen reader skips
    the image instead of reading the name twice. width and height give the
-   photo's shape; the stylesheet sets the size it is shown at. #}
+   photo's shape; the stylesheet sets the size it is shown at. A photo
+   whose terms forbid altering it (photo_whole) is shown whole, never
+   cropped to that shape. #}
 {% macro photo(official, size) -%}
 {% if official.photo_path %}
-<img class="{{ size }}" src="{{ official.photo_path }}" alt="" width="225" height="275">
+<img class="{{ size }}{% if official.photo_whole %} photo-whole{% endif %}" src="{{ official.photo_path }}" alt="" width="225" height="275">
 {% elif official.has_photo %}
 <img class="{{ size }}" src="/photos/{{ official.bioguide_id }}.jpg" alt="" width="225" height="275">
 {% else %}

@@ -70,6 +70,7 @@ def test_the_legislators_for_the_points_districts_are_found(conn):
         "party": "Democrat",
         "seat_label": None,
         "photo_path": None,  # no photo stored for this made-up senator
+        "photo_whole": False,
     }
 
 
@@ -214,6 +215,7 @@ def test_a_court_elected_statewide_is_one_body_with_its_justices(conn):
         "party",
         "seat_label",
         "photo_path",
+        "photo_whole",
     }
 
 
@@ -276,6 +278,7 @@ def test_a_court_elected_by_district_shows_the_points_district_once_mapped(conn)
         "party",
         "seat_label",
         "photo_path",
+        "photo_whole",
     }
 
 

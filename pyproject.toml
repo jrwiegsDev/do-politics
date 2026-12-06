@@ -12,6 +12,7 @@ dependencies = [
     "fastapi>=0.165.0",
     "httpx2>=2.16.2",
     "jinja2>=3.1.6",
+    "pillow>=13.0.0",
     "psycopg-pool>=3.3.3",
     "psycopg[binary]>=3.3.9",
     "pypdf>=7.2.0",
@@ -61,4 +62,4 @@ show_missing = true
 fail_under = 80
 
 [tool.uv.sources]
-state-officeholders = { git = "https://github.com/jrwiegsDev/state-officeholders", rev = "8003413b0839a96cdf30c558c4f02b4ff296d25a" }
+state-officeholders = { git = "https://github.com/jrwiegsDev/state-officeholders", rev = "88216173c496751a7a062cc9a001b38f34221f78" }
