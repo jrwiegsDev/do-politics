@@ -225,6 +225,11 @@ def test_a_court_elected_by_district_waits_for_its_map(conn):
         district_chamber="supreme-court",
     )
     add_state_official(conn, court, "Sam Justice", party=None, district_codes=["1"])
+    # A seat the whole state votes on (Nebraska's Chief Justice) waits with
+    # the rest of its court (Joe, 2026-12-06, B2).
+    add_state_official(
+        conn, court, "Casey Chief", party=None, seat_label="Chief Justice"
+    )
 
     assert loaded_officials(conn)["courts_and_commissions"] == []
 
