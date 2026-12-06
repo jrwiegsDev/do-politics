@@ -355,6 +355,26 @@ def test_legislators_and_statewide_officials_load(illinois_offices):
     assert run["rows_loaded"] == 3
 
 
+def test_a_persons_image_is_kept_when_it_is_a_web_link(illinois_offices):
+    files = people(
+        governor=GOVERNOR,
+        senator=SENATOR + b"image: https://www.example.gov/sam.jpg\n",
+        rep=REP + b"image: data:image/png;base64,AAAA\n",
+    )
+
+    openstates_people.load(illinois_offices, files, SHA, TODAY)
+
+    images = illinois_offices.execute(
+        "SELECT name, image_url FROM state_officials ORDER BY name"
+    ).fetchall()
+    assert images == [
+        ("Alex Comptroller", None),
+        ("Gale Governor", None),
+        ("Riley Rep", None),
+        ("Sam Senator", "https://www.example.gov/sam.jpg"),
+    ]
+
+
 def test_a_listed_name_places_a_seat_over_several_districts(illinois_offices):
     files = ALL | people(two=person(REP_ID, "Riley Rep", "lower", "Two Districts"))
     del files["il/legislature/rep.yml"]

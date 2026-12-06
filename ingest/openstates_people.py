@@ -114,6 +114,9 @@ class Person(Lenient):
     id: str = Field(pattern=r"^ocd-person/[0-9a-f-]{36}$")
     name: str
     email: str | None = None
+    # A photo of the person; ingest/state_photos.py uses it only where an
+    # official site's terms cover every photo on its host.
+    image: str | None = None
     party: list[Party] = []
     roles: list[Role] = []
     offices: list[ContactOffice] = []
@@ -176,12 +179,13 @@ WHERE level = 'state'
 UPSERT_HOLDER_SQL = """
 INSERT INTO state_officials
     (person_id, office_id, district_codes, seat_label, name, party, took_office_on,
-     terms, phone, office_address, email, website, contact_form,
+     terms, phone, office_address, email, website, contact_form, image_url,
      source, source_urls)
 VALUES
     (%(person_id)s, %(office_id)s, %(district_codes)s, %(seat_label)s, %(name)s,
      %(party)s, %(took_office_on)s, %(terms)s, %(phone)s, %(office_address)s,
-     %(email)s, %(website)s, %(contact_form)s, 'openstates', %(source_urls)s)
+     %(email)s, %(website)s, %(contact_form)s, %(image_url)s, 'openstates',
+     %(source_urls)s)
 ON CONFLICT (person_id, office_id) DO UPDATE SET
     district_codes = EXCLUDED.district_codes,
     seat_label = EXCLUDED.seat_label,
@@ -194,6 +198,7 @@ ON CONFLICT (person_id, office_id) DO UPDATE SET
     email = EXCLUDED.email,
     website = EXCLUDED.website,
     contact_form = EXCLUDED.contact_form,
+    image_url = EXCLUDED.image_url,
     source_urls = EXCLUDED.source_urls,
     updated_at = now()
 RETURNING id;
@@ -414,6 +419,7 @@ def holder_rows(
                     "took_office_on": role.start_date,
                     "terms": Multirange([Range(role.start_date, role.end_date, "[)")]),
                     **contacts(person),
+                    "image_url": web_link(person.image),
                     "source_urls": sources,
                 }
             )

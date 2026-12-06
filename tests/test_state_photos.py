@@ -1,4 +1,4 @@
-"""Tests for state legislators' photos from Wikimedia Commons, found through Wikidata.
+"""Tests for state officials' photos: from official state sites, then from Wikimedia Commons.
 
 Wikidata and Commons are replaced by made-up answers, so nothing is
 downloaded. The match rules come first, since a wrong face on the wrong
@@ -6,10 +6,14 @@ person is the one mistake the loader must never make.
 """
 
 import hashlib
+import io
+from types import SimpleNamespace
+from typing import ClassVar
 
 import pytest
 from fastapi.testclient import TestClient
 from helpers import add_state_office, add_state_official, last_run
+from PIL import Image
 
 from app.deps import get_conn
 from app.main import app
@@ -520,6 +524,326 @@ def test_a_dry_run_stores_nothing(committing_conn, illinois_rep, wikimedia):
 # Showing it
 
 
+# Photos from state sites
+
+
+def picture(width, height, kind="JPEG", mode="RGB", color=(40, 90, 140)) -> bytes:
+    """A real image of the given size, made in memory."""
+    out = io.BytesIO()
+    Image.new(mode, (width, height), color).save(out, kind)
+    return out.getvalue()
+
+
+def terms(office_id=1, hosts=("www.ncleg.gov",), **changes):
+    return {
+        "office_id": office_id,
+        "hosts": list(hosts),
+        "classification": "public-domain",
+        "license": None,
+        "license_url": None,
+        "credit": None,
+        "notice_email": None,
+        "no_alterations": False,
+        "covers_all_photos": False,
+        "terms_url": "https://www.ncleg.gov/terms",
+    } | changes
+
+
+def official(person="p1", office_id=1, portrait=None, image=None, credit=None):
+    return {
+        "person_id": person,
+        "name": "Jane Smith",
+        "office_id": office_id,
+        "state_fips": "37",
+        "slug": "state-house",
+        "portrait_url": portrait,
+        "portrait_page": portrait and "https://www.ncleg.gov/Members/Biography/H/1",
+        "portrait_credit": credit,
+        "openstates_image": image,
+    }
+
+
+def test_an_official_portrait_on_a_covered_host_is_chosen():
+    portrait = "https://www.ncleg.gov/Members/MemberImage/H/1/High"
+    rows = [official(portrait=portrait)]
+
+    [found] = sp.officials_from(rows, [terms(credit="NC General Assembly")])
+
+    assert found.url == portrait
+    assert found.page == "https://www.ncleg.gov/Members/Biography/H/1"
+    assert found.credit == "NC General Assembly"  # the terms' credit, none of its own
+    assert found.matched_on == "official portrait, www.ncleg.gov"
+
+
+def test_a_portrait_on_a_host_the_terms_do_not_list_is_not_chosen():
+    rows = [official(portrait="https://news.example.com/jane.jpg")]
+
+    assert sp.officials_from(rows, [terms()]) == []
+
+
+def test_an_open_states_image_counts_only_where_terms_cover_every_photo():
+    image = "https://www.ncleg.gov/Members/MemberImage/H/1/Low"
+    rows = [official(image=image)]
+
+    assert sp.officials_from(rows, [terms(covers_all_photos=False)]) == []
+    [found] = sp.officials_from(rows, [terms(covers_all_photos=True)])
+    assert found.url == found.page == image
+    assert found.matched_on == "Open States image, www.ncleg.gov"
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        "http://www.ncleg.gov/jane.jpg",  # not https
+        "https://ncleg.gov/jane.jpg",  # another host than the one listed
+        "https://ballotpedia.s3.amazonaws.com/jane.jpg",
+    ],
+)
+def test_an_open_states_image_must_be_https_on_a_listed_host(image):
+    rows = [official(image=image)]
+
+    assert sp.officials_from(rows, [terms(covers_all_photos=True)]) == []
+
+
+def test_terms_cover_only_their_own_office():
+    rows = [official(office_id=2, portrait="https://www.ncleg.gov/jane.jpg")]
+
+    assert sp.officials_from(rows, [terms(office_id=1)]) == []
+
+
+def test_a_person_gets_one_official_photo():
+    portrait = "https://www.ncleg.gov/jane.jpg"
+    rows = [official(portrait=portrait), official(office_id=2, portrait=portrait)]
+
+    found = sp.officials_from(rows, [terms(), terms(office_id=2)])
+
+    assert len(found) == 1
+
+
+def test_a_photo_that_may_not_be_altered_is_stored_as_published():
+    body = picture(900, 1100)
+
+    assert sp.prepare(body, no_alterations=True) == (body, "image/jpeg")
+
+
+def test_a_photo_that_may_not_be_altered_must_already_be_under_1_mb():
+    body = b"\xff\xd8\xff" + b"x" * 1_000_001
+
+    with pytest.raises(sp.Refused, match="may not be altered is over 1 MB"):
+        sp.prepare(body, no_alterations=True)
+
+
+def test_a_large_photo_is_scaled_to_the_thumbnail_width():
+    image, content_type = sp.prepare(picture(1800, 2200, "PNG"), no_alterations=False)
+
+    assert content_type == "image/jpeg"
+    with Image.open(io.BytesIO(image)) as scaled:
+        assert scaled.size == (450, 550)
+
+
+def test_a_small_photo_is_stored_as_published():
+    body = picture(300, 360, "PNG")
+
+    assert sp.prepare(body, no_alterations=False) == (body, "image/png")
+
+
+def test_a_scaled_transparent_photo_gets_a_white_background():
+    body = picture(900, 900, "PNG", mode="RGBA", color=(0, 0, 0, 0))
+
+    image, _ = sp.prepare(body, no_alterations=False)
+
+    with Image.open(io.BytesIO(image)) as scaled:
+        assert scaled.mode == "RGB"
+        assert scaled.getpixel((10, 10)) == (255, 255, 255)
+
+
+def test_anything_but_a_jpeg_or_png_is_refused():
+    with pytest.raises(sp.Refused, match="not a JPEG or PNG"):
+        sp.prepare(picture(100, 100, "GIF", mode="P", color=1), no_alterations=False)
+
+
+def test_a_damaged_file_is_refused():
+    with pytest.raises(sp.Refused, match="could not be read"):
+        sp.prepare(b"\xff\xd8\xff" + b"not really a photo", no_alterations=False)
+
+
+def test_a_picture_claiming_too_many_pixels_is_refused(monkeypatch):
+    monkeypatch.setattr(sp, "MAX_PIXELS", 1_000)
+
+    with pytest.raises(sp.Refused, match="could not be read"):
+        sp.prepare(picture(100, 100), no_alterations=False)
+
+
+@pytest.mark.parametrize(
+    ("changes", "license_name"),
+    [
+        ({"classification": "public-domain"}, "Public domain"),
+        ({"classification": "permission-with-conditions"}, "Used with permission"),
+        ({"classification": "open-license", "license": "CC BY-SA 4.0"}, "CC BY-SA 4.0"),
+    ],
+)
+def test_an_official_photo_names_its_terms(changes, license_name):
+    found = sp.Official(
+        person_id="p1",
+        url="https://www.ncleg.gov/jane.jpg",
+        page="https://www.ncleg.gov/jane",
+        credit=None,
+        terms=terms(notice_email="it@ncleg.gov", no_alterations=True, **changes),
+        matched_on="official portrait, www.ncleg.gov",
+    )
+
+    row = sp.official_row(found)
+
+    assert row["license"] == license_name
+    assert (row["source"], row["terms_url"]) == ("state", "https://www.ncleg.gov/terms")
+    assert (row["notice_email"], row["no_alterations"]) == ("it@ncleg.gov", True)
+
+
+class OpenRobots:
+    """Stands in for robots.txt: every page is open unless listed as closed."""
+
+    closed: ClassVar[set[str]] = set()
+
+    def prime(self, urls):
+        pass
+
+    def refused(self, url):
+        return "robots.txt disallows this page" if url in self.closed else None
+
+
+@pytest.fixture
+def state_site(committing_conn, illinois_rep, monkeypatch):
+    """Cover Jane Smith's office with public-domain terms and give her a portrait."""
+    office_id = committing_conn.execute(
+        "SELECT office_id FROM state_officials WHERE person_id = %s", [illinois_rep]
+    ).fetchone()[0]
+    committing_conn.execute(
+        """
+        INSERT INTO state_photo_terms
+            (office_id, hosts, classification, noncommercial_only, no_alterations,
+             covers_all_photos, terms_url, quote, read_on, source, notice_email)
+        VALUES (%s, '{www.ilga.gov}', 'public-domain', false, false, false,
+                'https://www.ilga.gov/terms', 'Public domain.', '2026-12-06', 'test',
+                'webmaster@ilga.gov')
+        """,
+        [office_id],
+    )
+    committing_conn.execute(
+        """
+        INSERT INTO state_official_photos (office_id, person_id, url, page, source)
+        VALUES (%s, %s, 'https://www.ilga.gov/jane.jpg', 'https://www.ilga.gov/jane',
+                'test')
+        """,
+        [office_id, illinois_rep],
+    )
+    committing_conn.commit()
+    answer = {"body": picture(300, 360)}
+    downloads = []
+
+    def fake_read_url(request, timeout, max_bytes):
+        downloads.append(request.full_url)
+        if isinstance(answer["body"], Exception):
+            raise answer["body"]
+        return SimpleNamespace(body=answer["body"])
+
+    OpenRobots.closed = set()
+    monkeypatch.setattr(sp, "Robots", OpenRobots)
+    monkeypatch.setattr(sp, "read_url", fake_read_url)
+    monkeypatch.setattr(sp, "OFFICIAL_PAUSE_SECONDS", 0)
+    return {"answer": answer, "downloads": downloads}
+
+
+def stored_source(conn):
+    return conn.execute(
+        """
+        SELECT source, source_url, image_url, license, terms_url, notice_email,
+               wikidata_id, matched_on
+        FROM state_photos
+        """
+    ).fetchall()
+
+
+def test_an_official_photo_comes_before_commons(
+    committing_conn, illinois_rep, wikimedia, state_site
+):
+    tally = sp.load(committing_conn)
+
+    assert tally["official stored"] == 1
+    assert stored_source(committing_conn) == [
+        (
+            "state",
+            "https://www.ilga.gov/jane",
+            "https://www.ilga.gov/jane.jpg",
+            "Public domain",
+            "https://www.ilga.gov/terms",
+            "webmaster@ilga.gov",
+            None,
+            "official portrait, www.ilga.gov",
+        )
+    ]
+    assert wikimedia["downloads"] == []  # Commons was never asked for her photo
+
+
+def test_the_same_official_photo_again_is_not_downloaded_again(
+    committing_conn, illinois_rep, wikimedia, state_site
+):
+    sp.load(committing_conn)
+
+    tally = sp.load(committing_conn)
+
+    assert tally["official unchanged"] == 1
+    assert len(state_site["downloads"]) == 1
+
+
+def test_an_official_photo_robots_txt_closes_falls_back_to_commons(
+    committing_conn, illinois_rep, wikimedia, state_site
+):
+    OpenRobots.closed = {"https://www.ilga.gov/jane.jpg"}
+
+    tally = sp.load(committing_conn)
+
+    assert tally["official photo skipped: robots.txt disallows this page"] == 1
+    assert state_site["downloads"] == []
+    assert stored_source(committing_conn)[0][0] == "commons"
+
+
+def test_an_official_photo_that_cant_be_stored_falls_back_to_commons(
+    committing_conn, illinois_rep, wikimedia, state_site
+):
+    state_site["answer"]["body"] = b"GIF89a not allowed"
+
+    tally = sp.load(committing_conn)
+
+    assert tally["official photo is not a JPEG or PNG"] == 1
+    assert stored_source(committing_conn)[0][0] == "commons"
+
+
+def test_a_failed_official_download_keeps_the_photo_they_had(
+    committing_conn, illinois_rep, wikimedia, state_site, monkeypatch
+):
+    sp.load(committing_conn)
+    monkeypatch.setattr(
+        sp,
+        "officials_from",
+        lambda rows, terms_rows: [
+            sp.Official(
+                person_id=illinois_rep,
+                url="https://www.ilga.gov/jane-2027.jpg",
+                page="https://www.ilga.gov/jane",
+                credit=None,
+                terms=terms(hosts=("www.ilga.gov",)),
+                matched_on="official portrait, www.ilga.gov",
+            )
+        ],
+    )
+    state_site["answer"]["body"] = TimeoutError("timed out")
+
+    tally = sp.load(committing_conn)
+
+    assert tally["official download failed"] == 1
+    assert stored_source(committing_conn)[0][2] == "https://www.ilga.gov/jane.jpg"
+
+
 @pytest.fixture
 def client(conn):
     app.dependency_overrides[get_conn] = lambda: conn
@@ -630,3 +954,49 @@ def test_without_a_photo_the_tile_shows_the_silhouette_and_no_credit(client, con
 
     assert "no-photo" in html
     assert "photo-credit" not in html
+
+
+def add_state_site_photo(conn, person_id, no_alterations=True, notice_email=None):
+    add_photo(conn, person_id)
+    conn.execute(
+        """
+        UPDATE state_photos
+        SET source = 'state', source_url = 'https://www.ilga.gov/jane',
+            license = 'Used with permission', license_url = NULL, credit = NULL,
+            wikidata_id = NULL, terms_url = 'https://www.ilga.gov/terms',
+            notice_email = %s, no_alterations = %s
+        """,
+        [notice_email, no_alterations],
+    )
+
+
+def test_a_state_site_photo_names_the_official_site_and_its_terms(client, conn):
+    person = a_rep(conn)
+    add_state_site_photo(conn, person, notice_email="webmaster@ilga.gov")
+
+    html = office_tile(client, person)
+
+    assert "Photo, Used with permission, from the" in html
+    assert 'href="https://www.ilga.gov/jane"' in html
+    assert 'href="https://www.ilga.gov/terms"' in html
+    assert 'href="mailto:webmaster@ilga.gov">webmaster@ilga.gov</a>' in html
+    assert "Wikimedia Commons" not in html
+
+
+def test_a_photo_that_may_not_be_altered_is_shown_whole(client, conn):
+    person = a_rep(conn)
+    add_state_site_photo(conn, person, no_alterations=True)
+
+    html = office_tile(client, person)
+
+    assert 'class="photo-large photo-whole"' in html
+
+
+def test_a_photo_that_may_be_altered_fills_the_frame(client, conn):
+    person = a_rep(conn)
+    add_photo(conn, person)
+
+    html = office_tile(client, person)
+
+    assert 'class="photo-large"' in html
+    assert "photo-whole" not in html

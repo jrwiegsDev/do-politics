@@ -163,6 +163,37 @@ VALUES
      %(contact_form)s, %(source_urls)s, %(source)s);
 """
 
+DELETE_PHOTO_TERMS_SQL = """
+DELETE FROM state_photo_terms AS terms
+USING state_offices AS office
+WHERE terms.office_id = office.id
+  AND office.state_fips = %(state_fips)s;
+"""
+
+INSERT_PHOTO_TERMS_SQL = """
+INSERT INTO state_photo_terms
+    (office_id, hosts, classification, license, license_url, conditions, credit,
+     notice_email, noncommercial_only, no_alterations, covers_all_photos,
+     terms_url, quote, read_on, source)
+VALUES
+    (%(office_id)s, %(hosts)s, %(classification)s, %(license)s, %(license_url)s,
+     %(conditions)s, %(credit)s, %(notice_email)s, %(noncommercial_only)s,
+     %(no_alterations)s, %(covers_all_photos)s, %(terms_url)s, %(quote)s,
+     %(read_on)s, %(source)s);
+"""
+
+DELETE_OFFICIAL_PHOTOS_SQL = """
+DELETE FROM state_official_photos AS photo
+USING state_offices AS office
+WHERE photo.office_id = office.id
+  AND office.state_fips = %(state_fips)s;
+"""
+
+INSERT_OFFICIAL_PHOTO_SQL = """
+INSERT INTO state_official_photos (office_id, person_id, url, page, credit, source)
+VALUES (%(office_id)s, %(person_id)s, %(url)s, %(page)s, %(credit)s, %(source)s);
+"""
+
 INSERT_DISTRICT_NAME_SQL = """
 INSERT INTO state_district_names
     (state_fips, chamber, name, codes, seat_label, note, source)
@@ -343,6 +374,55 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                 "source": sha,
             }
             cur.execute(INSERT_CONTACT_SQL, contact_row)
+            written += 1
+
+        # Photo terms and official portraits also replace the state's rows on
+        # every load; ingest/state_photos.py reads them. Terms are stored once
+        # per office they cover, so a photo's office finds its terms directly.
+        cur.execute(DELETE_PHOTO_TERMS_SQL, {"state_fips": state_fips})
+        for terms in state_file.photo_terms:
+            for slug in terms.offices:
+                terms_row = {
+                    "office_id": office_ids[slug],
+                    "hosts": list(terms.hosts),
+                    "classification": terms.classification.value,
+                    "license": terms.license,
+                    "license_url": terms.license_url,
+                    "conditions": terms.conditions,
+                    "credit": terms.credit,
+                    "notice_email": terms.notice_email,
+                    "noncommercial_only": terms.noncommercial_only,
+                    "no_alterations": terms.no_alterations,
+                    "covers_all_photos": terms.covers_all_photos,
+                    "terms_url": terms.terms_url,
+                    "quote": terms.quote,
+                    "read_on": terms.read_on,
+                    "source": sha,
+                }
+                cur.execute(INSERT_PHOTO_TERMS_SQL, terms_row)
+                written += 1
+
+        # A curated holder carries its portrait; an Open States person's
+        # portrait comes from the file's photos list, keyed like contacts.
+        cur.execute(DELETE_OFFICIAL_PHOTOS_SQL, {"state_fips": state_fips})
+        portraits = [
+            (holder.office, holder.id, holder.photo)
+            for holder in state_file.holders
+            if holder.photo is not None
+        ] + [
+            (photo.office, person_uuid(photo.person), photo)
+            for photo in state_file.photos
+        ]
+        for office, person_id, portrait in portraits:
+            photo_row = {
+                "office_id": office_ids[office],
+                "person_id": person_id,
+                "url": portrait.url,
+                "page": portrait.page,
+                "credit": portrait.credit,
+                "source": sha,
+            }
+            cur.execute(INSERT_OFFICIAL_PHOTO_SQL, photo_row)
             written += 1
 
         # The Open States loader reads these to place each legislator.

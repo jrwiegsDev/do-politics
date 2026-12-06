@@ -439,6 +439,12 @@ a:focus-visible {
   width: 6rem;
 }
 
+/* A photo whose terms forbid altering it is scaled to fit the same box,
+   never cropped; the photo background fills any gap. */
+.photo-whole {
+  object-fit: contain;
+}
+
 .member-header h2 {
   margin-bottom: 0.25rem;
 }

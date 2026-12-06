@@ -51,7 +51,7 @@ Plain-language summaries, and a short "How this does you" callout, are written b
 | Web app | Jinja2 templates served by the same FastAPI app, HTMX, a hand-written stylesheet |
 | Database | PostgreSQL + PostGIS |
 | Migrations | Alembic, written as plain SQL |
-| Ingestion | Python, psycopg, pyshp, Beautiful Soup, pypdf, certifi |
+| Ingestion | Python, psycopg, pyshp, Beautiful Soup, pypdf, Pillow, certifi |
 | Dependencies | uv |
 | Local dev | Docker Compose (Postgres 18 + PostGIS 3.6) |
 | Testing | pytest, pytest-cov, Playwright (pytest-playwright) end-to-end in Chromium |
@@ -396,9 +396,11 @@ uv run --env-file .env python -m ingest.photos
 
 The load is idempotent, keyed on the Bioguide ID. A photo whose image and credit are unchanged is not written again, so `updated_at` says when a photo last changed and the run reports how many did. A photo belongs to a row in `members`, so run `ingest.members` and `ingest.officials` first. Each run is recorded in `ingestion_runs`; add `--limit` to stop after a few members.
 
-### State legislators' photos
+### State officials' photos
 
-`state_photos` (`migrations/versions/0024_state_photos.py`) holds one photo per state official, kept in the database and served from this site like members' photos, so a visitor's browser still asks no other site for anything. Each row keeps what proves the photo may be shown: the image's own page, its license and license address, whom to credit, and how it was matched to the person.
+A state official's photo comes from the state's own site when the site's terms allow a public website to show it, and otherwise from Wikimedia Commons when the match is certain.
+
+`state_photos` (`migrations/versions/0024_state_photos.py`, extended in `0025_state_official_photos.py`) holds one photo per state official, kept in the database and served from this site like members' photos, so a visitor's browser still asks no other site for anything. Each row keeps what proves the photo may be shown: the image's own page, its license and license address, whom to credit, and how it was matched to the person.
 
 `ingest/state_photos.py` finds them on [Wikimedia Commons](https://commons.wikimedia.org/) through [Wikidata](https://www.wikidata.org/), which records who holds each state's legislative seats ("member of the Illinois House of Representatives", any position below "state legislator of the United States", Q106088317, begun since 2008) and, for many, a photo. A legislator gets a photo only when the match is certain, since a wrong face on the wrong person is the one mistake this must never make:
 
@@ -416,6 +418,20 @@ Anything less leaves the plain silhouette. Under each photo, the office tile sho
 uv run --env-file .env python -m ingest.state_photos --dry-run
 uv run --env-file .env python -m ingest.state_photos
 ```
+
+#### Photos from state sites
+
+[state-officeholders](https://github.com/jrwiegsDev/state-officeholders) records, state by state, the official sites whose own terms let a public website show their photos (`photo_terms`: the hosts, the offices covered, public domain, an open license or permission with conditions, the terms page and the sentence that grants reuse), and the official portraits on them (`Holder.photo` for curated holders, `photos` for people whose office comes from Open States). The nightly state offices job stores them in `state_photo_terms` (one row per office the terms cover) and `state_official_photos`, and the Open States step keeps each person's `image` in `state_officials.image_url`.
+
+`ingest/state_photos.py` chooses each serving official's photo in this order:
+
+1. An official portrait listed in state-officeholders, when the image file's own host is listed in that office's terms. A covered page showing an image from somewhere else doesn't count.
+2. The image Open States lists, only on a host whose terms cover every photo there (`covers_all_photos`), such as the New York Senate and the North Carolina General Assembly.
+3. A Commons photo, matched as above.
+
+Each official file passes the same robots.txt rules as the office source pages (`ingest/office_sources.py`), with a one-second pause between files. Official sites serve their originals, some over 10 MB, so each file is decoded with [Pillow](https://python-pillow.org/) first: a damaged file, anything but a JPEG or PNG, or a picture claiming more than 50 million pixels (a "decompression bomb") is refused. A photo larger than 1 MB or wider than 450 pixels is scaled to 450 pixels wide, unless its terms forbid altering it (`no_alterations`): such a photo is stored byte for byte, only if it is already under 1 MB, and shown whole, scaled to fit the frame but never cropped. A person whose official photo is refused falls back to Commons.
+
+The tooltip under an official photo says "from the official site, shown under its terms", linking both, and adds the email address the terms ask reusers to show, if any (`notice_email`). A few sites allow only noncommercial or non-profit use (Michigan House, North Dakota's Insurance Department). DoPolitics shows those photos because it is free, shows no ads and sells nothing; if that ever changed, those photos would have to come down.
 
 ## Members
 
@@ -580,14 +596,14 @@ The address is four fields, not one line, so nobody has to guess where the comma
   ],
   "state_officials": {
     "legislature": [
-      {"category": "legislature", "title": "State Senator", "ballot": "party-nominated", "person_id": "...", "name": "...", "party": "...", "seat_label": null, "photo_path": "/photos/state/..."}
+      {"category": "legislature", "title": "State Senator", "ballot": "party-nominated", "person_id": "...", "name": "...", "party": "...", "seat_label": null, "photo_path": "/photos/state/...", "photo_whole": false}
     ],
     "statewide": [
-      {"category": "statewide", "title": "Governor", "ballot": "party-nominated", "person_id": "...", "name": "...", "party": "...", "seat_label": null, "photo_path": null}
+      {"category": "statewide", "title": "Governor", "ballot": "party-nominated", "person_id": "...", "name": "...", "party": "...", "seat_label": null, "photo_path": null, "photo_whole": false}
     ],
     "courts_and_commissions": [
       {"name": "Supreme Court", "category": "court", "holders": [
-        {"category": "court", "title": "Justice of the Supreme Court", "ballot": "nonpartisan", "person_id": "...", "name": "...", "party": null, "seat_label": "Seat A", "photo_path": null}
+        {"category": "court", "title": "Justice of the Supreme Court", "ballot": "nonpartisan", "person_id": "...", "name": "...", "party": null, "seat_label": "Seat A", "photo_path": null, "photo_whole": false}
       ], "district": null}
     ]
   }
@@ -598,7 +614,7 @@ Each senator and the representative also carry `has_photo` and `photo_credit`. W
 
 `state_districts` lists the state districts that contain the address: state senate (`upper`) first, then state house (`lower`), then any court or commission district built from counties, by its map's name (such as `supreme-court`). It is a list rather than one entry per chamber because a state house can place one address in two districts (New Hampshire's floterial districts overlap its other districts), and Nebraska's single chamber gives only an `upper` entry.
 
-`state_officials` holds who sits in those districts (`legislature`, state senate first) and who holds the offices elected statewide (`statewide`: governor, lieutenant governor, attorney general and secretary of state first, then the rest by title). `courts_and_commissions` lists each commission and court elected statewide, commissions first (they set utility rates), then the highest court and the rest, each with its `name` (from its slug: "Court of Criminal Appeals"), `category`, `holders` and `district`. A body elected statewide has `district` `null`. One elected by district (Illinois's Supreme Court) lists only the members from the address's district on its map, plus any seat the whole state elects (Nebraska's Chief Justice), and `district` names that district ("First Judicial District"). Until its map is loaded (built from county lists, or from a state's own shapefile), such a body is left out entirely, never shown with every district's members as a stand-in. It is `null` while the address's state has no offices loaded yet. Only holders serving that day are listed (a holder-elect from the day their term begins). An office whose holder hasn't been loaded yet is left out rather than shown as vacant. `person_id` is the person's id in Open States or state-officeholders (the office tile's address uses it), `photo_path` is the address of their photo when one is stored (see [State legislators' photos](#state-legislators-photos)), else `null`, `ballot` says how the seat is filled (party-nominated, top-two, top-four, majority-top-two or nonpartisan), `party` is `null` on a nonpartisan office and also when a partisan office's holder has no party on record (a curated holder whose official page names none), and `seat_label` names the seat when a district has more than one, as in North Dakota's subdistricts.
+`state_officials` holds who sits in those districts (`legislature`, state senate first) and who holds the offices elected statewide (`statewide`: governor, lieutenant governor, attorney general and secretary of state first, then the rest by title). `courts_and_commissions` lists each commission and court elected statewide, commissions first (they set utility rates), then the highest court and the rest, each with its `name` (from its slug: "Court of Criminal Appeals"), `category`, `holders` and `district`. A body elected statewide has `district` `null`. One elected by district (Illinois's Supreme Court) lists only the members from the address's district on its map, plus any seat the whole state elects (Nebraska's Chief Justice), and `district` names that district ("First Judicial District"). Until its map is loaded (built from county lists, or from a state's own shapefile), such a body is left out entirely, never shown with every district's members as a stand-in. It is `null` while the address's state has no offices loaded yet. Only holders serving that day are listed (a holder-elect from the day their term begins). An office whose holder hasn't been loaded yet is left out rather than shown as vacant. `person_id` is the person's id in Open States or state-officeholders (the office tile's address uses it), `photo_path` is the address of their photo when one is stored (see [State officials' photos](#state-officials-photos)); `photo_whole` is `true` when the photo's terms forbid altering it, so it must be shown whole, never cropped, else `null`, `ballot` says how the seat is filled (party-nominated, top-two, top-four, majority-top-two or nonpartisan), `party` is `null` on a nonpartisan office and also when a partisan office's holder has no party on record (a curated holder whose official page names none), and `seat_label` names the seat when a district has more than one, as in North Dakota's subdistricts.
 
 A request runs five steps: `geocode` in `app/geocoder.py` asks the Census Geocoder for the address's coordinates, `find_district` finds the congressional district containing that point, `find_officials` returns who holds its seats, `find_state_districts` (also in `app/districts.py`) finds the state districts, and `find_state_officials` in `app/state_officials.py` returns who holds those seats and the statewide offices. `lookup` in `app/lookup.py` joins the last four.
 
@@ -875,6 +891,7 @@ After that, `git commit` runs the checks first and stops if one fails, so a mist
 | [unitedstates/images](https://github.com/unitedstates/images) | Members' photos (public domain) |
 | [Wikidata](https://www.wikidata.org/) (CC0) | Which state legislators have a photo on Wikimedia Commons |
 | [Wikimedia Commons](https://commons.wikimedia.org/) | State legislators' photos, each under the free license its page states, credited on the office tile |
+| Official state sites, through state-officeholders' `photo_terms` | State officials' official photos, each shown under the terms the site publishes, linked on the office tile |
 | [House Clerk](https://clerk.house.gov/) / [Senate.gov](https://www.senate.gov/) | Roll-call votes |
 | [state-officeholders](https://github.com/jrwiegsDev/state-officeholders) | Each state's elected offices, and the people in the ones Open States does not cover (public domain, hand-sourced) |
 | [Open States](https://github.com/openstates/people) | Sitting state legislators, governors and other statewide officials, with contacts (public domain) |
