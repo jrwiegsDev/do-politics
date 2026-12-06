@@ -428,6 +428,42 @@ def test_a_majority_top_two_office_loads(committing_conn):
     assert ballots == [("treasurer", "majority-top-two")]
 
 
+CHIEF_JUSTICE_ID = "9b2c3d4e-5f60-4a1b-8c2d-3e4f5a6b7c8d"
+CHIEF_JUSTICE_HOLDER = """\
+  - id: 9b2c3d4e-5f60-4a1b-8c2d-3e4f5a6b7c8d
+    office: supreme-court
+    seat: Chief Justice
+    name: Casey Chief
+    took_office_on: 2016-08-02
+    sources:
+      - https://example.gov/court
+"""
+
+
+def test_a_statewide_seat_on_a_court_elected_by_district_has_no_district(
+    committing_conn,
+):
+    # Nebraska's Chief Justice: six justices by district, one retained by
+    # the whole state (Joe, 2026-12-06, option B).
+    court = COURT.replace("    seats: 1\n", "    seats: 1\n    statewide_seats: 1\n")
+    file = illinois(offices=(court,), holders=(JUSTICE_HOLDER, CHIEF_JUSTICE_HOLDER))
+
+    failed = curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA)
+
+    assert not failed
+    holders = rows(
+        committing_conn,
+        """
+        SELECT person_id::text, district_codes, seat_label
+        FROM state_officials ORDER BY name
+        """,
+    )
+    assert holders == [
+        (JUSTICE_ID, ["2"], None),
+        (CHIEF_JUSTICE_ID, None, "Chief Justice"),
+    ]
+
+
 def test_a_holder_stores_when_they_took_office_and_each_term(committing_conn):
     curated_offices.load(committing_conn, {"il.yaml": ILLINOIS.encode()}, SHA)
 
