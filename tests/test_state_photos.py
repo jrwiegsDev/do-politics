@@ -1,0 +1,632 @@
+"""Tests for state legislators' photos from Wikimedia Commons, found through Wikidata.
+
+Wikidata and Commons are replaced by made-up answers, so nothing is
+downloaded. The match rules come first, since a wrong face on the wrong
+person is the one mistake the loader must never make.
+"""
+
+import hashlib
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import add_state_office, add_state_official, last_run
+
+from app.deps import get_conn
+from app.main import app
+from ingest import state_photos as sp
+from ingest.state_photos import Candidate
+
+JPEG = b"\xff\xd8\xff" + b"made-up photo"
+PNG = b"\x89PNG\r\n\x1a\n" + b"made-up photo"
+
+
+def holder(name, codes=("096",), state="17", chamber="lower", person="p1"):
+    return {
+        "person_id": person,
+        "name": name,
+        "state_fips": state,
+        "chamber": chamber,
+        "district_codes": list(codes),
+    }
+
+
+def candidate(name, item="Q1", image="Jane Smith.jpg", district=None):
+    return Candidate(item=item, name=sp.name_key(name), image=image, district=district)
+
+
+def match_one(holders, candidates, place=("17", "lower")):
+    """Return the matches and the reasons the others got none."""
+    return sp.match(holders, {place: candidates})
+
+
+# Names
+
+
+@pytest.mark.parametrize(
+    ("name", "key"),
+    [
+        ("Jane Smith", ("jane", "smith", "")),
+        ("Jane Q. Smith", ("jane", "smith", "")),
+        ('James W. "Bill" Flanigan', ("james", "flanigan", "")),
+        ("P. Scott Neville, Jr.", ("scott", "neville", "jr")),
+        ("José Peña", ("jose", "pena", "")),
+        ("Mary O'Brien-Lee", ("mary", "o'brien-lee", "")),
+        ("Robert Smith III", ("robert", "smith", "iii")),
+    ],
+)
+def test_names_written_different_ways_compare_the_same(name, key):
+    assert sp.name_key(name) == key
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [
+        ("096", 96),
+        ("04A", 4),
+        ("Illinois's 96th House district", 96),
+        ("Suffolk", None),
+        (None, None),
+    ],
+)
+def test_a_district_compares_by_its_first_number(text, number):
+    assert sp.leading_number(text) == number
+
+
+@pytest.mark.parametrize(
+    ("position", "chamber"),
+    [
+        ("member of the State Senate of Illinois", "upper"),
+        ("Nebraska State Senator", "upper"),
+        ("member of the Illinois House of Representatives", "lower"),
+        ("member of the California State Assembly", "lower"),
+        ("member of the Virginia House of Delegates", "lower"),
+        ("Ohio state representative", "lower"),
+        ("Speaker of the Texas House of Representatives", None),
+        ("minority leader of the State Senate of South Dakota", None),
+        ("state legislator of the United States", None),
+    ],
+)
+def test_a_position_names_its_chamber(position, chamber):
+    assert sp.chamber_of(position) == chamber
+
+
+def test_wikidatas_answer_is_grouped_by_state_and_chamber():
+    def row(label, position, state, image=None, district=None):
+        found = {
+            "person": {"value": "http://www.wikidata.org/entity/Q7"},
+            "personLabel": {"value": label},
+            "positionLabel": {"value": position},
+            "stateLabel": {"value": state},
+        }
+        if image:
+            found["image"] = {"value": image}
+        if district:
+            found["districtLabel"] = {"value": district}
+        return found
+
+    grouped = sp.candidates_from(
+        [
+            row(
+                "Jane Smith",
+                "member of the Illinois House of Representatives",
+                "Illinois",
+                "http://commons.wikimedia.org/wiki/Special:FilePath/Jane%20Smith.jpg",
+                "Illinois's 96th House district",
+            ),
+            row("Speaker", "Speaker of the Texas House of Representatives", "Texas"),
+            row("Pat Lee", "member of the Senate of Puerto Rico", "Puerto Rico"),
+        ]
+    )
+
+    assert grouped == {
+        ("17", "lower"): [Candidate("Q7", ("jane", "smith", ""), "Jane Smith.jpg", 96)]
+    }
+
+
+# Matching
+
+
+def test_one_person_with_the_same_name_and_seat_is_a_match():
+    matches, _ = match_one(
+        [holder("Jane Smith")], [candidate("Jane Smith", district=96)]
+    )
+
+    assert matches == [
+        sp.Match("p1", "Q1", "Jane Smith.jpg", "IL lower 096, Jane Smith")
+    ]
+
+
+def test_nobody_with_that_name_is_no_match():
+    matches, reasons = match_one([holder("Jane Smith")], [candidate("Janet Smith")])
+
+    assert matches == []
+    assert reasons["no Wikidata person with that name and seat"] == 1
+
+
+def test_two_wikidata_people_with_the_name_is_no_match():
+    candidates = [
+        candidate("Jane Smith", item="Q1"),
+        candidate("Jane Smith", item="Q2"),
+    ]
+
+    matches, reasons = match_one([holder("Jane Smith")], candidates)
+
+    assert matches == []
+    assert reasons["more than one person with that name"] == 1
+
+
+def test_two_legislators_with_the_name_is_no_match_for_either():
+    holders = [
+        holder("Jane Smith", person="p1"),
+        holder("Jane Smith", ("012",), person="p2"),
+    ]
+
+    matches, reasons = match_one(holders, [candidate("Jane Smith")])
+
+    assert matches == []
+    assert reasons["more than one person with that name"] == 2
+
+
+def test_a_different_suffix_is_no_match():
+    # A father and son can share a name and a chamber.
+    matches, _ = match_one([holder("Robert Smith Jr.")], [candidate("Robert Smith")])
+
+    assert matches == []
+
+
+def test_a_district_wikidata_names_must_be_the_legislators():
+    matches, reasons = match_one(
+        [holder("Jane Smith")], [candidate("Jane Smith", district=12)]
+    )
+
+    assert matches == []
+    assert reasons["Wikidata names another district"] == 1
+
+
+def test_place_named_districts_are_not_compared():
+    # Massachusetts: "2nd Bristol" in Wikidata, a map code here.
+    ma = ("25", "lower")
+    matches, _ = sp.match(
+        [holder("Jane Smith", ("112",), state="25")],
+        {ma: [candidate("Jane Smith", district=2)]},
+    )
+
+    assert [m.person_id for m in matches] == ["p1"]
+
+
+def test_no_photo_on_wikidata_is_no_match():
+    matches, reasons = match_one(
+        [holder("Jane Smith")], [candidate("Jane Smith", image=None)]
+    )
+
+    assert matches == []
+    assert reasons["no photo on Wikidata"] == 1
+
+
+def test_two_photos_on_wikidata_is_no_match():
+    candidates = [
+        candidate("Jane Smith", image="Jane Smith.jpg"),
+        candidate("Jane Smith", image="Jane Smith 2024.jpg"),
+    ]
+
+    matches, reasons = match_one([holder("Jane Smith")], candidates)
+
+    assert matches == []
+    assert reasons["more than one photo on Wikidata"] == 1
+
+
+def test_a_photo_not_named_for_them_is_no_match():
+    # A crowd or event picture: the face shown may be someone else's.
+    event = candidate("Jane Smith", image="Governor signs the budget (cropped).jpg")
+
+    matches, reasons = match_one([holder("Jane Smith")], [event])
+
+    assert matches == []
+    assert reasons["photo's file name lacks their last name"] == 1
+
+
+def test_another_chambers_namesake_is_no_match():
+    matches, _ = sp.match(
+        [holder("Jane Smith", chamber="lower")],
+        {("17", "upper"): [candidate("Jane Smith")]},
+    )
+
+    assert matches == []
+
+
+# Licenses
+
+
+def info(
+    license_name="CC BY-SA 4.0",
+    artist="<a href='x'>Jane Photographer</a>",
+    required="true",
+    categories="Members of the Illinois House of Representatives|CC-BY-SA-4.0",
+):
+    meta = {
+        "LicenseShortName": {"value": license_name},
+        "LicenseUrl": {"value": "https://creativecommons.org/licenses/by-sa/4.0"},
+        "Artist": {"value": artist},
+        "AttributionRequired": {"value": required},
+        "Categories": {"value": categories},
+    }
+    return {
+        "descriptionurl": "https://commons.wikimedia.org/wiki/File:Jane_Smith.jpg",
+        "thumburl": "https://upload.wikimedia.org/jane-450px.jpg",
+        "extmetadata": meta,
+    }
+
+
+def test_a_free_license_keeps_its_page_license_and_plain_credit():
+    assert sp.license_facts(info()) == {
+        "source_url": "https://commons.wikimedia.org/wiki/File:Jane_Smith.jpg",
+        "image_url": "https://upload.wikimedia.org/jane-450px.jpg",
+        "license": "CC BY-SA 4.0",
+        "license_url": "https://creativecommons.org/licenses/by-sa/4.0",
+        "credit": "Jane Photographer",
+    }
+
+
+@pytest.mark.parametrize("name", ["CC BY 2.0", "CC BY-SA 3.0 us", "CC0"])
+def test_these_licenses_are_free(name):
+    assert sp.license_facts(info(license_name=name)) is not None
+
+
+@pytest.mark.parametrize("name", ["Fair use", "CC BY-NC 4.0", "GFDL", ""])
+def test_any_other_license_is_left_out(name):
+    assert sp.license_facts(info(license_name=name)) is None
+    assert sp.refusal(info(license_name=name)) == "license not free to reuse"
+
+
+def test_a_license_asking_for_credit_with_nobody_to_credit_is_left_out():
+    assert sp.license_facts(info(artist="")) is None
+    assert sp.refusal(info(artist="")) == "license asks for credit, page names nobody"
+
+
+def public_domain(categories):
+    return info(
+        license_name="Public domain",
+        artist="",
+        required="false",
+        categories=categories,
+    )
+
+
+@pytest.mark.parametrize(
+    "categories",
+    [
+        "PD-author|Diane Wheatley",
+        "PD-self",
+        "Jane Smith|PD-author-FlickrPDM|CC-PD-Mark",
+        "PD US Military|Extracted images",
+        "PD US National Guard",
+        "PD NASA",
+    ],
+)
+def test_public_domain_released_by_the_photographer_or_a_named_agency_is_kept(
+    categories,
+):
+    facts = sp.license_facts(public_domain(categories))
+
+    assert facts is not None
+    assert facts["license"] == "Public domain"
+    assert facts["credit"] is None
+
+
+@pytest.mark.parametrize(
+    "categories",
+    [
+        "PD California|Members of the California State Assembly",
+        "PD-MAGov",
+        "PD Florida",
+        "PD US Government",
+        "PD US Congress|PD-USGov missing SDC copyright status",
+        "PD US Government|PD-MAGov",
+        "PD US",
+        "PD other reasons",
+        "CC-PD-Mark",
+        "North Carolina State Senators",
+        "",
+    ],
+)
+def test_public_domain_without_a_provable_reason_is_left_out(categories):
+    assert sp.license_facts(public_domain(categories)) is None
+    assert (
+        sp.refusal(public_domain(categories))
+        == "public domain without a provable reason"
+    )
+
+
+def test_a_reason_must_be_a_whole_category_name():
+    assert (
+        sp.license_facts(public_domain("PD-author-unknown|PD US Militaryish")) is None
+    )
+
+
+def test_categories_matter_only_for_public_domain():
+    assert sp.license_facts(info(categories="")) is not None
+
+
+# Loading
+
+
+@pytest.fixture
+def illinois_rep(committing_conn):
+    """A state representative from District 96, serving today."""
+    house = add_state_office(
+        committing_conn,
+        "state-house",
+        "State Representative",
+        "legislature",
+        "lower",
+    )
+    person = add_state_official(
+        committing_conn, house, "Jane Smith", district_codes=["096"]
+    )
+    committing_conn.commit()
+    return person
+
+
+@pytest.fixture
+def wikimedia(monkeypatch):
+    """Replace Wikidata, Commons and the download; return the downloads asked for."""
+    downloads = []
+    answer = {"image": JPEG}
+    monkeypatch.setattr(
+        sp,
+        "query_wikidata",
+        lambda: [
+            {
+                "person": {"value": "http://www.wikidata.org/entity/Q42"},
+                "personLabel": {"value": "Jane Smith"},
+                "positionLabel": {
+                    "value": "member of the Illinois House of Representatives"
+                },
+                "stateLabel": {"value": "Illinois"},
+                "image": {
+                    "value": "http://commons.wikimedia.org/wiki/Special:FilePath/Jane%20Smith.jpg"
+                },
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        sp, "commons_files", lambda names: {name: info() for name in names}
+    )
+
+    def fake_download(url):
+        downloads.append(url)
+        if isinstance(answer["image"], Exception):
+            raise answer["image"]
+        return answer["image"], "image/jpeg"
+
+    monkeypatch.setattr(sp, "download_image", fake_download)
+    monkeypatch.setattr(sp, "PAUSE_SECONDS", 0)
+    return {"downloads": downloads, "answer": answer}
+
+
+def stored(conn):
+    return conn.execute(
+        """
+        SELECT person_id::text, content_type, sha256, source, source_url, license,
+               license_url, credit, wikidata_id, matched_on
+        FROM state_photos
+        """
+    ).fetchall()
+
+
+def test_a_matched_photo_is_stored_with_its_proof(
+    committing_conn, illinois_rep, wikimedia
+):
+    tally = sp.load(committing_conn)
+
+    assert tally["stored"] == 1
+    assert stored(committing_conn) == [
+        (
+            illinois_rep,
+            "image/jpeg",
+            hashlib.sha256(JPEG).hexdigest(),
+            "commons",
+            "https://commons.wikimedia.org/wiki/File:Jane_Smith.jpg",
+            "CC BY-SA 4.0",
+            "https://creativecommons.org/licenses/by-sa/4.0",
+            "Jane Photographer",
+            "Q42",
+            "IL lower 096, Jane Smith",
+        )
+    ]
+    run = last_run(committing_conn)
+    assert (run["job"], run["status"], run["rows_loaded"]) == (
+        "state_photos",
+        "succeeded",
+        1,
+    )
+
+
+def test_the_same_photo_again_is_not_downloaded_again(
+    committing_conn, illinois_rep, wikimedia
+):
+    sp.load(committing_conn)
+
+    tally = sp.load(committing_conn)
+
+    assert tally["unchanged"] == 1
+    assert len(wikimedia["downloads"]) == 1
+
+
+def test_a_legislator_no_longer_matched_loses_the_photo(
+    committing_conn, illinois_rep, wikimedia, monkeypatch
+):
+    sp.load(committing_conn)
+    monkeypatch.setattr(sp, "query_wikidata", list)
+
+    tally = sp.load(committing_conn)
+
+    assert tally["removed"] == 1
+    assert stored(committing_conn) == []
+
+
+def test_a_failed_download_keeps_the_photo_they_had(
+    committing_conn, illinois_rep, wikimedia, monkeypatch
+):
+    sp.load(committing_conn)
+    newer = info()
+    newer["thumburl"] = "https://upload.wikimedia.org/jane-2026-450px.jpg"
+    monkeypatch.setattr(
+        sp, "commons_files", lambda names: {name: newer for name in names}
+    )
+    wikimedia["answer"]["image"] = TimeoutError("timed out")
+
+    tally = sp.load(committing_conn)
+
+    assert tally["download failed"] == 1
+    assert len(stored(committing_conn)) == 1
+
+
+def test_a_photo_whose_license_no_longer_passes_is_removed(
+    committing_conn, illinois_rep, wikimedia, monkeypatch
+):
+    sp.load(committing_conn)
+    unproven = info(license_name="Public domain", categories="PD California")
+    monkeypatch.setattr(
+        sp, "commons_files", lambda names: {name: unproven for name in names}
+    )
+
+    tally = sp.load(committing_conn)
+
+    assert tally["public domain without a provable reason"] == 1
+    assert tally["removed"] == 1
+    assert stored(committing_conn) == []
+
+
+def test_a_file_commons_does_not_know_is_counted_and_not_stored(
+    committing_conn, illinois_rep, wikimedia, monkeypatch
+):
+    monkeypatch.setattr(sp, "commons_files", lambda names: {})
+
+    tally = sp.load(committing_conn)
+
+    assert tally["file not found on Commons"] == 1
+    assert stored(committing_conn) == []
+
+
+def test_a_dry_run_stores_nothing(committing_conn, illinois_rep, wikimedia):
+    tally = sp.load(committing_conn, dry_run=True)
+
+    assert tally["matched"] == 1
+    assert stored(committing_conn) == []
+    assert wikimedia["downloads"] == []
+
+
+# Showing it
+
+
+@pytest.fixture
+def client(conn):
+    app.dependency_overrides[get_conn] = lambda: conn
+    yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+def add_photo(conn, person_id, image=PNG, content_type="image/png", license_url=True):
+    conn.execute(
+        """
+        INSERT INTO state_photos
+            (person_id, image, content_type, sha256, source, source_url, image_url,
+             license, license_url, credit, wikidata_id, matched_on)
+        VALUES (%s, %s, %s, %s, 'commons', 'https://commons.wikimedia.org/wiki/File:Jane_Smith.jpg',
+                'https://upload.wikimedia.org/jane.png', 'CC BY 4.0', %s, 'Jane Photographer',
+                'Q42', 'IL lower 096, Jane Smith')
+        """,
+        (
+            person_id,
+            image,
+            content_type,
+            hashlib.sha256(image).hexdigest(),
+            "https://creativecommons.org/licenses/by/4.0" if license_url else None,
+        ),
+    )
+
+
+def a_rep(conn):
+    house = add_state_office(
+        conn, "state-house", "State Representative", "legislature", "lower"
+    )
+    return add_state_official(conn, house, "Jane Smith", district_codes=["096"])
+
+
+def test_a_stored_photo_is_served_with_its_type(client, conn):
+    person = a_rep(conn)
+    add_photo(conn, person)
+
+    response = client.get(f"/photos/state/{person}")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert response.content == PNG
+    etag = response.headers["etag"]
+    again = client.get(f"/photos/state/{person}", headers={"If-None-Match": etag})
+    assert again.status_code == 304
+
+
+def test_no_photo_stored_is_a_404(client, conn):
+    response = client.get("/photos/state/6fa459ea-ee8a-3ca4-894e-db77e160355e")
+
+    assert response.status_code == 404
+
+
+def test_an_address_that_is_not_a_person_id_is_refused(client):
+    assert client.get("/photos/state/not-an-id").status_code == 422
+
+
+def office_tile(client, person_id) -> str:
+    response = client.get(f"/tiles/state-officials/{person_id}")
+    assert response.status_code == 200
+    return " ".join(response.text.split())
+
+
+def test_the_office_tile_shows_the_photo_with_its_credit_and_license(client, conn):
+    person = a_rep(conn)
+    add_photo(conn, person)
+
+    html = office_tile(client, person)
+
+    assert f'src="/photos/state/{person}"' in html
+    assert (
+        f'aria-describedby="photo-credit-{person}">Photo credit</button>'
+        f' <span class="tip-text" id="photo-credit-{person}">'
+        "Photo: Jane Photographer,"
+    ) in html
+    assert 'href="https://creativecommons.org/licenses/by/4.0"' in html
+    assert ">CC BY 4.0<" in html
+    assert 'href="https://commons.wikimedia.org/wiki/File:Jane_Smith.jpg"' in html
+
+
+def test_a_license_with_no_address_is_named_without_a_link(client, conn):
+    person = a_rep(conn)
+    add_photo(conn, person, license_url=False)
+
+    html = office_tile(client, person)
+
+    assert "CC BY 4.0, via" in html
+
+
+def test_a_credits_closing_period_is_dropped_before_the_comma(client, conn):
+    person = a_rep(conn)
+    add_photo(conn, person)
+    conn.execute(
+        "UPDATE state_photos SET credit = 'Jane Photographer assumed (based on copyright claims).'"
+    )
+
+    html = office_tile(client, person)
+
+    assert "Photo: Jane Photographer assumed (based on copyright claims), <a" in html
+    assert "claims)." not in html
+
+
+def test_without_a_photo_the_tile_shows_the_silhouette_and_no_credit(client, conn):
+    person = a_rep(conn)
+
+    html = office_tile(client, person)
+
+    assert "no-photo" in html
+    assert "photo-credit" not in html

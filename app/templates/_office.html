@@ -10,11 +10,26 @@
 } %}
 {# A state official's tile, in the member slot. A state office has no votes
    on record here, so instead of votes the tile says what the office does and
-   when voters get a say. A placeholder stands in for the photo until
-   licensed state photos are stored. #}
+   when voters get a say. A photo is shown only with its license and credit
+   (ingest/state_photos.py), else a placeholder stands in. #}
 <a class="back-to-officials" href="#officials-tile">Back to elected officials</a>
 <div class="member-header">
+  {% if official.photo_path %}
+  {# The credit the photo's license asks for, its license, and the page it
+     came from, which shows both, in a tooltip under the photo: shown on
+     hover or keyboard focus (a tap on a phone), and kept open while the
+     pointer or focus is on its links. Only a web address is made a link.
+     A credit's own closing period is dropped, since a comma follows it. #}
+  <div class="photo-with-credit tip">
+    {{ photo(official, "photo-large") }}
+    <button type="button" class="tip-trigger photo-credit" aria-describedby="photo-credit-{{ official.person_id }}">Photo credit</button>
+    <span class="tip-text" id="photo-credit-{{ official.person_id }}">Photo{% if official.photo_credit %}: {{ official.photo_credit.rstrip(".") }}{% endif %},
+      {% if official.photo_license_url and official.photo_license_url.startswith("https://") %}<a href="{{ official.photo_license_url }}" rel="noopener" target="_blank">{{ official.photo_license }}<span class="visually-hidden"> (opens in a new tab)</span></a>{% else %}{{ official.photo_license }}{% endif %},
+      via <a href="{{ official.photo_page }}" rel="noopener" target="_blank">Wikimedia Commons<span class="visually-hidden"> (opens in a new tab)</span></a></span>
+  </div>
+  {% else %}
   {{ photo(official, "photo-large") }}
+  {% endif %}
   <div class="member-info">
     <h2>{{ official.name }}</h2>
     <p class="official-role">{{ official.title }}{% if official.seat_label %}, {{ official.seat_label }}{% endif %}{{ party_label(official) }}</p>
