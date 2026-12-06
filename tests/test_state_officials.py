@@ -234,6 +234,75 @@ def test_a_court_elected_by_district_waits_for_its_map(conn):
     assert loaded_officials(conn)["courts_and_commissions"] == []
 
 
+# The point's district on a court's own map (DP-12), beside its legislators'.
+COURT_DISTRICT = {
+    "chamber": "supreme-court",
+    "code": "4",
+    "name": "Fourth Judicial District",
+}
+
+
+def district_court(conn):
+    """Store a supreme court elected by district, with justices in districts 4 and 5."""
+    court = add_state_office(
+        conn,
+        "supreme-court",
+        "Justice of the Supreme Court",
+        "court",
+        district_chamber="supreme-court",
+    )
+    add_state_official(conn, court, "Sam Justice", party=None, district_codes=["4"])
+    add_state_official(conn, court, "Pat Justice", party=None, district_codes=["5"])
+    return court
+
+
+def test_a_court_elected_by_district_shows_the_points_district_once_mapped(conn):
+    district_court(conn)
+
+    found = loaded_officials(conn, [*CAPITOL_DISTRICTS, COURT_DISTRICT])
+
+    [body] = found["courts_and_commissions"]
+    assert body["name"] == "Supreme Court"
+    assert body["district"] == "Fourth Judicial District"
+    assert [holder["name"] for holder in body["holders"]] == ["Sam Justice"]
+    assert set(body["holders"][0]) == {
+        "category",
+        "title",
+        "ballot",
+        "person_id",
+        "name",
+        "party",
+        "seat_label",
+    }
+
+
+def test_a_seat_the_whole_state_elects_shows_with_its_mapped_court(conn):
+    # Nebraska's Chief Justice, once its court's map exists (Joe, 2026-12-06).
+    court = district_court(conn)
+    add_state_official(
+        conn, court, "Casey Chief", party=None, seat_label="Chief Justice"
+    )
+
+    found = loaded_officials(conn, [*CAPITOL_DISTRICTS, COURT_DISTRICT])
+
+    [body] = found["courts_and_commissions"]
+    assert sorted(holder["name"] for holder in body["holders"]) == [
+        "Casey Chief",
+        "Sam Justice",
+    ]
+
+
+def test_a_body_elected_statewide_names_no_district(conn):
+    court = add_state_office(
+        conn, "supreme-court", "Justice of the Supreme Court", "court"
+    )
+    add_state_official(conn, court, "Sam Justice", party=None)
+
+    [body] = loaded_officials(conn)["courts_and_commissions"]
+
+    assert body["district"] is None
+
+
 def test_commissions_come_before_courts_and_the_highest_court_first(conn):
     for slug, title, category in [
         ("supreme-court", "Justice of the Supreme Court", "court"),

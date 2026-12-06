@@ -1966,6 +1966,44 @@ def test_courts_and_commissions_fold_each_body_to_one_line(client, conn, monkeyp
     assert html.index("Courts and commissions") < html.index("Ash Justice")
 
 
+def test_a_body_elected_by_district_names_the_readers_district(
+    client, conn, monkeypatch
+):
+    # A built map of the court's districts, here one district over the
+    # Capitol (Joe chose to name the district, 2026-12-06).
+    conn.execute(
+        """
+        INSERT INTO districts
+            (level, chamber, state_fips, code, geoid, name, effective_from, source,
+             boundary)
+        SELECT 'state', 'supreme-court', '17', '4', '17-supreme-court-4',
+               'Fourth Judicial District', effective_from, 'state-officeholders@test',
+               boundary
+        FROM districts
+        WHERE level = 'state' AND chamber = 'upper' AND code = '048'
+        """
+    )
+    court = add_state_office(
+        conn,
+        "supreme-court",
+        "Justice of the Supreme Court",
+        "court",
+        ballot="nonpartisan",
+        district_chamber="supreme-court",
+    )
+    add_state_official(conn, court, "Sam Justice", party=None, district_codes=["4"])
+    add_state_official(conn, court, "Pat Justice", party=None, district_codes=["5"])
+    geocode_to(monkeypatch, CAPITOL)
+
+    html = " ".join(client.post("/tiles/officials", data=ADDRESS).text.split())
+
+    assert (
+        "<summary>Supreme Court, Fourth Judicial District: 1 justice</summary>" in html
+    )
+    assert "Sam Justice" in html
+    assert "Pat Justice" not in html
+
+
 # The office tile: a state official's tile, opened from the officials tile.
 
 

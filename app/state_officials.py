@@ -21,14 +21,18 @@ SELECT EXISTS (
 
 # A legislator is found when one of their district codes is the point's
 # district in their own chamber. A statewide official, and a commission or
-# court elected statewide, is found for everyone in the state; one elected by
-# district waits for its map (DP-12, DP-13), never shown with every district's
-# members as a stand-in (Joe, 2026-12-05). An office with nobody serving
-# today has no rows to join, so it is left out: that is a gap in our data,
-# not a vacancy.
+# court elected statewide, is found for everyone in the state. A commission
+# or court elected by district is found the same way as a legislator, once
+# the point has a district on its map; a seat on it the whole state elects
+# (Nebraska's Chief Justice, no district codes) shows with the rest of its
+# court. Until its map exists, the whole body waits, never shown with every
+# district's members as a stand-in (Joe, 2026-12-05 and 2026-12-06, B2). An
+# office with nobody serving today has no rows to join, so it is left out:
+# that is a gap in our data, not a vacancy.
 FIND_STATE_OFFICIALS_SQL = """
 SELECT office.category, office.title, office.ballot, holder.person_id, holder.name,
-       holder.party, holder.seat_label, office.id AS office_id, office.slug
+       holder.party, holder.seat_label, office.id AS office_id, office.slug,
+       office.district_chamber
 FROM state_offices AS office
 JOIN state_officials AS holder ON holder.office_id = office.id
 WHERE office.state_fips = %(state_fips)s
@@ -36,6 +40,17 @@ WHERE office.state_fips = %(state_fips)s
   AND (
       office.category = 'statewide'
       OR (office.category IN ('commission', 'court') AND office.district_chamber IS NULL)
+      OR (
+          office.category IN ('commission', 'court')
+          AND EXISTS (
+              SELECT 1
+              FROM unnest(%(chambers)s::text[], %(codes)s::text[])
+                  AS district (chamber, code)
+              WHERE district.chamber = office.district_chamber
+                AND (holder.district_codes IS NULL
+                     OR district.code = ANY (holder.district_codes))
+          )
+      )
       OR (
           office.category = 'legislature'
           AND EXISTS (
@@ -138,8 +153,10 @@ def find_state_officials(
     None means this state's offices are not loaded yet. Otherwise a dict of
     "legislature" and "statewide" lists, each holder a dict of category,
     title, ballot, person_id, name, party and seat_label, and
-    "courts_and_commissions": each commission or court elected statewide, as
-    a dict of its name, category and holders, commissions first.
+    "courts_and_commissions": each commission or court, as a dict of its
+    name, category, holders and district, commissions first. district is the
+    name of the point's district on the body's map, for a body elected by
+    district ("Third Judicial District"), else None.
     """
     params = {
         "state_fips": state_fips,
@@ -153,6 +170,10 @@ def find_state_officials(
             return None
         rows = cur.execute(FIND_STATE_OFFICIALS_SQL, params).fetchall()
 
+    # A point is in one district per court or commission map.
+    district_names = {
+        district["chamber"]: district["name"] for district in state_districts
+    }
     bodies: dict[int, dict] = {}
     for row in rows:
         if row["category"] in ("commission", "court"):
@@ -162,11 +183,12 @@ def find_state_officials(
                     "name": body_name(row["slug"]),
                     "category": row["category"],
                     "holders": [],
+                    "district": district_names.get(row["district_chamber"]),
                 },
             )
             body["holders"].append(row)
     for row in rows:
-        del row["office_id"], row["slug"]
+        del row["office_id"], row["slug"], row["district_chamber"]
     return {
         "legislature": [row for row in rows if row["category"] == "legislature"],
         "statewide": [row for row in rows if row["category"] == "statewide"],
