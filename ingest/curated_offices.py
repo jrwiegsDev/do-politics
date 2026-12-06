@@ -40,6 +40,7 @@ from ingest.db import connect
 from ingest.github_archive import download, latest_commit, read_files
 from ingest.logs import configure_logging
 from ingest.runs import record_run
+from ingest.state_legislative_districts import FIRST_DATE
 from ingest.states import FIPS_BY_POSTAL
 
 JOB = "curated_offices"
@@ -168,6 +169,20 @@ INSERT INTO state_district_names
 VALUES
     (%(state_fips)s, %(chamber)s, %(name)s, %(codes)s, %(seat_label)s, %(note)s,
      %(source)s);
+"""
+
+DELETE_DISTRICT_PARTS_SQL = """
+DELETE FROM state_district_parts
+WHERE state_fips = %(state_fips)s;
+"""
+
+INSERT_DISTRICT_PART_SQL = """
+INSERT INTO state_district_parts
+    (state_fips, chamber, code, takes_effect_on, name, counties, house_districts,
+     source_urls, source)
+VALUES
+    (%(state_fips)s, %(chamber)s, %(code)s, %(takes_effect_on)s, %(name)s,
+     %(counties)s, %(house_districts)s, %(source_urls)s, %(source)s);
 """
 
 
@@ -344,6 +359,26 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                     "source": sha,
                 }
                 cur.execute(INSERT_DISTRICT_NAME_SQL, district_name)
+                written += 1
+
+        # ingest/built_districts.py builds each district's shape from these.
+        # A list with no start day was in effect before any day the file
+        # tracks, which for DoPolitics is the first day it has maps for.
+        cur.execute(DELETE_DISTRICT_PARTS_SQL, {"state_fips": state_fips})
+        for chamber, entries in state_file.district_parts.items():
+            for entry in entries:
+                district_part = {
+                    "state_fips": state_fips,
+                    "chamber": chamber,
+                    "code": entry.district,
+                    "takes_effect_on": entry.takes_effect_on or FIRST_DATE,
+                    "name": entry.name,
+                    "counties": list(entry.counties),
+                    "house_districts": list(entry.house_districts),
+                    "source_urls": list(entry.sources),
+                    "source": sha,
+                }
+                cur.execute(INSERT_DISTRICT_PART_SQL, district_part)
                 written += 1
     return written
 
