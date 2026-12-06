@@ -392,6 +392,16 @@ Courts and commissions elected by districts of whole counties are built from cou
 
 Loading again updates the same rows in place.
 
+### Loading state court and commission maps in production
+
+Louisiana's and Nebraska's Public Service Commission and Supreme Court maps come from the states' own shapefiles (README, "State court and commission maps"). Load them once, and again only when a state redraws one:
+
+1. `render ssh dopolitics --ephemeral`
+2. `cd /opt/render/project/src`
+3. `uv sync --frozen --no-dev`
+4. `python -m ingest.state_maps` (four small downloads; one line per map, such as "LA/supreme-court: 7 districts loaded (...)"; a failed map keeps the rows it had while the rest load)
+5. `exit`
+
 ### When the state offices job fails on a state file
 
 The job shows **Failed run**, and its **Logs** have a line such as:
