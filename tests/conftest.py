@@ -116,6 +116,10 @@ def committing_conn(conn):
     conn.execute("DELETE FROM state_district_names")
     conn.execute("DELETE FROM state_district_parts")
     conn.execute("DELETE FROM districts WHERE level = 'county'")
+    # Court and commission maps; the Illinois legislative maps stay.
+    conn.execute(
+        "DELETE FROM districts WHERE level = 'state' AND chamber NOT IN ('upper', 'lower')"
+    )
     conn.execute("DELETE FROM ingestion_runs WHERE id > %s", [last_run_id])
     conn.commit()
 

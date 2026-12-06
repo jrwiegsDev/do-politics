@@ -147,6 +147,7 @@ The site runs on [Render](https://render.com), described in `render.yaml` (a Ren
 | `draft-new-summaries`, `revise-summaries` | Daily drafts for new bills and bills that moved to a newer stage (at most 20; only bills with a roll call or that became law), and rewrites: approved summaries whose note asks for a change, and rejected ones. Each within $5 of worst-case cost, sending what fits. |
 | `load-members-and-officials` | Daily, an hour before `load-votes`, so a member sworn in midweek is stored before their first vote. A vote naming someone not in `members` can't be saved. Then a photo of any sitting member who has none yet (`ingest.photos --missing-only`). |
 | `load-photos` | Monthly: every sitting member's photo checked again, to pick up a changed one. |
+| `load-state-officials` | Daily: each state's offices from state-officeholders, then the court and commission maps built from its county lists, then the legislators and statewide officials from Open States. Each step runs even if an earlier one failed for a state, and the job fails if any step did. |
 
 Each service gets only the secrets it uses: the web app has only the database URL, and the Congress.gov and Claude API keys sit in two environment groups attached only to the jobs that call those APIs. Their values are entered in the Render Dashboard and never appear in the file. Cron schedules are in UTC, at hours that are overnight in every US time zone.
 
@@ -257,6 +258,14 @@ Some courts and commissions are elected by districts made of whole counties, suc
 
 ```
 uv run --env-file .env python -m ingest.counties
+```
+
+`ingest/built_districts.py` builds those maps, nightly in the `load-state-officials` job, between loading the state files and placing the legislators. For each district in `state_district_parts` it joins its parts' shapes into one (`ST_Union`): the county rows for a district made of counties, or the state house districts for one made of them (Montana's Public Service Commission). The result is stored in `districts` with `level` `state`, `chamber` the map's name (`supreme-court`), `code` as holders write it (`1`), `name` the state's own name for the district or else "District 1", and a made-up `geoid` (`17-supreme-court-1`) that cannot be mistaken for a Census code. A district gets one row for each stretch of days its parts stay the same: a new stretch starts on each list's first day, and for a district made of house districts, on each day the house map changes. A list from before 2025-01-01 starts on that day, since DoPolitics has no maps before it. The address lookup then finds these districts like any other state district.
+
+Each state is rebuilt in its own transaction and recorded as its own run: the rows this job wrote for it (their `source` starts with `state-officeholders@`, then the commit) are deleted and built again, so a list taken out of the file takes its map with it, and a map loaded from a state's own shapefile is never touched. A district is inserted only if every part it names was found (`HAVING count(*)`), so a missing part can never leave a smaller map: the state fails alone, keeps the maps it had, and its run names the missing codes. Joining Illinois's 102 counties into one shape took 0.2 seconds on 2026-12-06.
+
+```
+uv run --env-file .env python -m ingest.built_districts
 ```
 
 ## Officials
@@ -547,7 +556,7 @@ The address is four fields, not one line, so nobody has to guess where the comma
 
 Each senator and the representative also carry `has_photo` and `photo_credit`. When `has_photo` is true, the photo is at `/photos/{bioguide_id}.jpg`.
 
-`state_districts` lists the state legislative districts that contain the address, state senate (`upper`) first, then state house (`lower`). It is a list rather than one entry per chamber because a state house can place one address in two districts (New Hampshire's floterial districts overlap its other districts), and Nebraska's single chamber gives only an `upper` entry.
+`state_districts` lists the state districts that contain the address: state senate (`upper`) first, then state house (`lower`), then any court or commission district built from counties, by its map's name (such as `supreme-court`). It is a list rather than one entry per chamber because a state house can place one address in two districts (New Hampshire's floterial districts overlap its other districts), and Nebraska's single chamber gives only an `upper` entry.
 
 `state_officials` holds who sits in those districts (`legislature`, state senate first) and who holds the offices elected statewide (`statewide`: governor, lieutenant governor, attorney general and secretary of state first, then the rest by title). `courts_and_commissions` lists each commission and court elected statewide, commissions first (they set utility rates), then the highest court and the rest, each with its `name` (from its slug: "Court of Criminal Appeals"), `category` and `holders`; one elected by district (Illinois's Supreme Court, Louisiana's Public Service Commission) is left out until its district map is loaded, never shown with every district's members as a stand-in. It is `null` while the address's state has no offices loaded yet. Only holders serving that day are listed (a holder-elect from the day their term begins). An office whose holder hasn't been loaded yet is left out rather than shown as vacant. `person_id` is the person's id in Open States or state-officeholders (the office tile's address uses it), `ballot` says how the seat is filled (party-nominated, top-two, top-four, majority-top-two or nonpartisan), `party` is `null` on a nonpartisan office and also when a partisan office's holder has no party on record (a curated holder whose official page names none), and `seat_label` names the seat when a district has more than one, as in North Dakota's subdistricts.
 
