@@ -11,6 +11,7 @@ import tarfile
 from contextlib import nullcontext
 from pathlib import Path
 
+import psycopg
 import pytest
 from helpers import last_run
 
@@ -284,6 +285,137 @@ def test_district_names_are_replaced_on_each_load(committing_conn):
     curated_offices.load(committing_conn, {"il.yaml": without.encode()}, SHA)
 
     assert rows(committing_conn, "SELECT count(*) FROM state_district_names") == [(0,)]
+
+
+COMMISSION = """\
+  - slug: public-service-commission
+    title: Public Service Commissioner
+    category: commission
+    seats: 1
+    districts: public-service-commission
+    ballot: party-nominated
+    selection: contested
+    term_years: 4
+    holders_from: curated
+    sources:
+      - https://example.gov/psc
+"""
+# District 2 is redrawn on 2027-12-01; the older list stays beside the new.
+DISTRICT_PARTS = """\
+district_parts:
+  supreme-court:
+    - district: "1"
+      name: First Judicial District
+      counties: ["17031"]
+      sources:
+        - https://example.gov/districts
+    - district: "2"
+      counties: ["17043", "17089"]
+      sources:
+        - https://example.gov/districts
+    - district: "2"
+      takes_effect_on: 2027-12-01
+      counties: ["17043"]
+      sources:
+        - https://example.gov/redistricting
+  public-service-commission:
+    - district: "1"
+      house_districts: ["001", "002"]
+      sources:
+        - https://example.gov/psc-districts
+"""
+
+
+def with_district_parts() -> bytes:
+    """Return the made-up Illinois file with a court and a commission built from parts."""
+    file = illinois(offices=(COURT, COMMISSION), holders=(JUSTICE_HOLDER,))
+    return (file + DISTRICT_PARTS).encode()
+
+
+def test_a_states_district_parts_are_saved_for_building_its_maps(committing_conn):
+    failed = curated_offices.load(
+        committing_conn, {"il.yaml": with_district_parts()}, SHA
+    )
+
+    assert not failed
+    parts = rows(
+        committing_conn,
+        """
+        SELECT state_fips, chamber, code, takes_effect_on::text, name, counties,
+               house_districts, source_urls, source
+        FROM state_district_parts ORDER BY chamber DESC, code, takes_effect_on
+        """,
+    )
+    # A list with no start day takes the first day DoPolitics has maps for.
+    assert parts == [
+        (
+            "17",
+            "supreme-court",
+            "1",
+            "2025-01-01",
+            "First Judicial District",
+            ["17031"],
+            [],
+            ["https://example.gov/districts"],
+            SHA,
+        ),
+        (
+            "17",
+            "supreme-court",
+            "2",
+            "2025-01-01",
+            None,
+            ["17043", "17089"],
+            [],
+            ["https://example.gov/districts"],
+            SHA,
+        ),
+        (
+            "17",
+            "supreme-court",
+            "2",
+            "2027-12-01",
+            None,
+            ["17043"],
+            [],
+            ["https://example.gov/redistricting"],
+            SHA,
+        ),
+        (
+            "17",
+            "public-service-commission",
+            "1",
+            "2025-01-01",
+            None,
+            [],
+            ["001", "002"],
+            ["https://example.gov/psc-districts"],
+            SHA,
+        ),
+    ]
+
+
+def test_district_parts_are_replaced_on_each_load(committing_conn):
+    curated_offices.load(committing_conn, {"il.yaml": with_district_parts()}, SHA)
+    without = illinois(offices=(COURT, COMMISSION), holders=(JUSTICE_HOLDER,))
+
+    curated_offices.load(committing_conn, {"il.yaml": without.encode()}, SHA)
+
+    assert rows(committing_conn, "SELECT count(*) FROM state_district_parts") == [(0,)]
+
+
+def test_a_district_part_holds_counties_or_house_districts_never_both(conn):
+    # The table refuses a row the rules would never pass, as a second guard.
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(
+            """
+            INSERT INTO state_district_parts
+                (state_fips, chamber, code, takes_effect_on, counties,
+                 house_districts, source_urls, source)
+            VALUES ('17', 'supreme-court', '1', '2025-01-01', '{17031}', '{001}',
+                    '{https://example.gov}', 'test')
+            """
+        )
 
 
 def test_loading_twice_changes_nothing(committing_conn):
