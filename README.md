@@ -251,6 +251,14 @@ uv run --env-file .env python -m ingest.state_legislative_districts --state all
 uv run --env-file .env python -m ingest.state_legislative_districts --state all --compare 2025 2026
 ```
 
+### County maps
+
+Some courts and commissions are elected by districts made of whole counties, such as Illinois's five Judicial Districts. The Census publishes no map of those districts, so DoPolitics builds them from county shapes and the county lists in state-officeholders. `ingest/counties.py` loads the county shapes from the Census's national TIGER/Line county file (`COUNTY`, about 83 MB) into the same `districts` table, with `level` and `chamber` both set to `county`, `code` the 3-digit county code and `geoid` the 5-digit state-and-county code that state-officeholders lists. It keeps the 50 states' 3,143 counties, from the same 2026 release state-officeholders checks its codes against, in effect from the same first date as the state legislative maps. Rows go to the database 200 at a time, so the whole file is never held in memory (about 180 MB at most on 2026-12-06). The address lookup reads only `federal` and `state` rows, so a county is never offered as a district anyone is elected from.
+
+```
+uv run --env-file .env python -m ingest.counties
+```
+
 ## Officials
 
 The `officials` table (`migrations/versions/0003_officials.py`) holds one row per sitting member of Congress: name, party, chamber, state, term dates and DC office contacts (phone, address, website, and a contact form where one is published). `leadership_titles` (`migrations/versions/0010_leadership_titles.py`) lists the party and chamber leadership roles a member holds today, such as "Speaker of the House", read from the same file; most members have none. A vacant seat has no row, so the app can say a seat is vacant instead of showing a placeholder.
@@ -810,7 +818,7 @@ After that, `git commit` runs the checks first and stops if one fails, so a mist
 | Source | Used for |
 |---|---|
 | [Census Geocoder](https://geocoding.geo.census.gov/) | Address to coordinates |
-| [Census TIGER/Line](https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html) | District boundaries |
+| [Census TIGER/Line](https://www.census.gov/geographies/mapping-files/time-series/geo/tiger-line-file.html) | District and county boundaries |
 | [unitedstates/congress-legislators](https://github.com/unitedstates/congress-legislators) | Current and former members, IDs, office contacts |
 | [Congress.gov API](https://api.congress.gov/) | Bills, actions, official summaries, photos the project below lacks |
 | [unitedstates/images](https://github.com/unitedstates/images) | Members' photos (public domain) |
