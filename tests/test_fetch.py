@@ -3,11 +3,14 @@
 import http.client
 import io
 import logging
+import re
 import ssl
 import sys
+import threading
 import urllib.error
 import urllib.request
 from email.message import Message
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -18,6 +21,7 @@ from ingest.fetch import (
     TLS_CONTEXT,
     Download,
     IncompleteBody,
+    RedirectRefused,
     backoff_delay,
     read_url,
 )
@@ -264,6 +268,75 @@ def test_before_attempt_runs_before_the_last_attempt_too(monkeypatch, waits):
         read_url(URL, timeout=30, before_attempt=lambda: calls.append(1))
 
     assert len(calls) == ATTEMPTS
+
+
+@pytest.fixture
+def redirecting_server():
+    """A web server on this machine: /start redirects to /end, which answers "done".
+
+    Returns its base address and the list of paths it was asked for.
+    """
+    asked: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            asked.append(self.path)
+            if self.path == "/start":
+                self.send_response(302)
+                self.send_header("Location", "/end")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", "4")
+            self.end_headers()
+            self.wfile.write(b"done")
+
+        def log_message(self, format, *args):
+            pass  # keep test output quiet
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", asked
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_redirect_is_followed_only_after_the_check_sees_the_new_address(
+    redirecting_server,
+):
+    base, asked = redirecting_server
+    checked = []
+
+    download = read_url(f"{base}/start", timeout=5, before_redirect=checked.append)
+
+    assert checked == [f"{base}/end"]
+    assert download == Download(f"{base}/end", b"done")
+    assert asked == ["/start", "/end"]
+
+
+def test_a_refused_redirect_is_never_asked_for_and_never_retried(
+    redirecting_server, waits
+):
+    base, asked = redirecting_server
+
+    def refuse(url):
+        raise RedirectRefused(url, "robots.txt disallows it")
+
+    with pytest.raises(RedirectRefused) as raised:
+        read_url(f"{base}/start", timeout=5, before_redirect=refuse)
+
+    assert raised.value.url == f"{base}/end"
+    assert asked == ["/start"]
+    assert waits == []
+
+
+def test_without_a_check_a_redirect_is_followed_as_before(redirecting_server):
+    base, asked = redirecting_server
+
+    assert read_url(f"{base}/start", timeout=5).body == b"done"
+    assert asked == ["/start", "/end"]
 
 
 @pytest.fixture
@@ -543,16 +616,16 @@ def test_every_loader_that_fetches_sets_up_its_log_lines():
     # A loader can call read_url itself, or download through ingest.tiger or
     # ingest.github_archive, which call it; either way its retries must reach
     # the logs.
-    downloads = (
-        "from ingest.fetch import read_url",
-        "from ingest.tiger import",
-        "from ingest.github_archive import",
+    downloads = re.compile(
+        r"^from ingest\.fetch import .*\bread_url\b"
+        r"|^from ingest\.tiger import"
+        r"|^from ingest\.github_archive import",
+        re.MULTILINE,
     )
     loaders = [
         path
         for path in ingest.glob("*.py")
-        if any(line in path.read_text() for line in downloads)
-        and "def main(" in path.read_text()
+        if downloads.search(path.read_text()) and "def main(" in path.read_text()
     ]
     missing = [
         path.name

@@ -723,6 +723,9 @@ class OpenRobots:
     def wait(self, url):
         self.events.append(("wait", url))
 
+    def follow(self, url):
+        self.events.append(("follow", url))
+
 
 @pytest.fixture
 def state_site(committing_conn, illinois_rep, monkeypatch):
@@ -753,7 +756,9 @@ def state_site(committing_conn, illinois_rep, monkeypatch):
     answer = {"body": picture(300, 360)}
     downloads = []
 
-    def fake_read_url(request, timeout, max_bytes, before_attempt=None):
+    def fake_read_url(
+        request, timeout, max_bytes, before_attempt=None, before_redirect=None
+    ):
         if before_attempt is not None:
             before_attempt()
         downloads.append(request.full_url)
@@ -856,7 +861,9 @@ def test_official_photos_are_fetched_one_site_at_a_time_in_turn(monkeypatch):
         def wait(self, url):
             asked.append(url)
 
-    def times_out(request, timeout, max_bytes, before_attempt=None):
+    def times_out(
+        request, timeout, max_bytes, before_attempt=None, before_redirect=None
+    ):
         if before_attempt is not None:
             before_attempt()
         raise TimeoutError("timed out")
@@ -876,6 +883,48 @@ def test_official_photos_are_fetched_one_site_at_a_time_in_turn(monkeypatch):
         "https://www.ncleg.gov/3.jpg",
         "https://le.utah.gov/2.jpg",
     ]
+
+
+def test_an_official_photo_may_redirect_only_to_a_host_its_terms_list():
+    followed = []
+
+    class Recording(sp.Robots):
+        def follow(self, url):
+            followed.append(url)
+
+    found = sp.Official(
+        "p1",
+        "https://www.ncleg.gov/1.jpg",
+        "https://www.ncleg.gov/1",
+        None,
+        terms(hosts=("www.ncleg.gov",)),
+        "official portrait",
+    )
+    robots = Recording(pause=0)
+
+    sp.follow_official(robots, found, "https://www.ncleg.gov/photos/1.jpg")
+    with pytest.raises(sp.RedirectRefused, match="terms don't cover that host"):
+        sp.follow_official(robots, found, "https://cdn.example.com/1.jpg")
+
+    assert followed == ["https://www.ncleg.gov/photos/1.jpg"]
+
+
+def test_an_official_photo_redirected_off_its_terms_falls_back_to_commons(
+    committing_conn, illinois_rep, wikimedia, state_site, monkeypatch
+):
+    def redirects_away(
+        request, timeout, max_bytes, before_attempt=None, before_redirect=None
+    ):
+        assert before_redirect is not None
+        before_redirect("https://cdn.example.com/jane.jpg")
+        raise AssertionError("a refused redirect must stop the download")
+
+    monkeypatch.setattr(sp, "read_url", redirects_away)
+
+    tally = sp.load(committing_conn)
+
+    assert tally["official photo skipped: redirect refused"] == 1
+    assert stored_source(committing_conn)[0][0] == "commons"
 
 
 def test_a_failed_official_download_keeps_the_photo_they_had(

@@ -61,7 +61,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 from psycopg.rows import dict_row
 
 from ingest.db import connect
-from ingest.fetch import read_url
+from ingest.fetch import RedirectRefused, read_url
 from ingest.logs import configure_logging
 from ingest.office_sources import Robots, in_turn, site_of
 from ingest.plain_text import html_to_text
@@ -554,6 +554,18 @@ def official_row(found: Official) -> dict:
     }
 
 
+def follow_official(robots: Robots, found: Official, url: str) -> None:
+    """Run before following a redirect for an official photo.
+
+    The image must come from a host its terms list (Joe's strict rule, the
+    image's own host), so a redirect anywhere else is refused, and robots.txt
+    must allow the new address, after waiting its site's turn.
+    """
+    if host_of(url) not in found.terms["hosts"]:
+        raise RedirectRefused(url, "the photo terms don't cover that host")
+    robots.follow(url)
+
+
 def load_officials(
     conn, officials: list[Official], stored: dict[str, str], tally: Counter
 ) -> set[str]:
@@ -585,7 +597,13 @@ def load_officials(
                 TIMEOUT_SECONDS,
                 OFFICIAL_MAX_BYTES,
                 before_attempt=partial(robots.wait, found.url),
+                before_redirect=partial(follow_official, robots, found),
             ).body
+        except RedirectRefused as refusal:
+            # Never fetched, so they may still get a Commons photo.
+            tally["official photo skipped: redirect refused"] += 1
+            print(f"  {found.matched_on}: {refusal}")
+            continue
         except Exception as exc:  # noqa: BLE001
             tally["official download failed"] += 1
             print(f"  {found.matched_on}: {exc}")
