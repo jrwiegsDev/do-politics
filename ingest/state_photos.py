@@ -47,6 +47,7 @@ import hashlib
 import io
 import json
 import re
+import sys
 import unicodedata
 import urllib.parse
 import urllib.request
@@ -79,6 +80,18 @@ THUMB_WIDTH = 450
 # The table refuses a larger image; this stops the download before that.
 MAX_BYTES = 1_000_000
 TIMEOUT_SECONDS = 60
+# Wikidata's query service limits how much query time each client gets per
+# minute. From Render's network it answered quick retries with cut-off
+# bodies, a 502 and finally 429 Too Many Requests (2026-12-06 and
+# 2026-12-07), while the same query took 5 s from a laptop. So its one
+# heavy query gets three tries a minute apart (longer if Retry-After asks).
+WIKIDATA_ATTEMPTS = 3
+WIKIDATA_RETRY_WAIT_SECONDS = 60.0
+# A pause between one state's query and the next, as Wikimedia asks of
+# automated clients.
+WIKIDATA_PAUSE_SECONDS = 1.0
+# How a dry run names a Wikidata failure in its tally.
+WIKIDATA_UNREADABLE = "Wikidata could not be read"
 # Commons answers up to 50 files in one request.
 COMMONS_BATCH = 50
 # Wikimedia asks automated clients to send requests one at a time, with a
@@ -167,6 +180,11 @@ SELECT ?person ?personLabel ?positionLabel ?stateLabel ?image ?districtLabel WHE
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
 }
 """
+
+# The 50 states only, as the state offices are; not DC or the territories.
+STATES = frozenset(
+    fips for postal, fips in FIPS_BY_POSTAL.items() if postal not in NON_VOTING
+)
 
 # Officers' positions (Speaker, leaders) are held beside a member's seat,
 # so they add nothing and are skipped.
@@ -348,11 +366,7 @@ def chamber_of(position: str) -> str | None:
 
 def candidates_from(bindings: list[dict]) -> dict[tuple[str, str], list[Candidate]]:
     """Group Wikidata's answer by (state FIPS, chamber)."""
-    # The 50 states only, as the state offices are; not DC or the territories.
-    states = {
-        fips for postal, fips in FIPS_BY_POSTAL.items() if postal not in NON_VOTING
-    }
-    fips_by_name = {name: fips for fips, name in NAME_BY_FIPS.items() if fips in states}
+    fips_by_name = {name: fips for fips, name in NAME_BY_FIPS.items() if fips in STATES}
     grouped: dict[tuple[str, str], list[Candidate]] = defaultdict(list)
     for row in bindings:
         fips = fips_by_name.get(row["stateLabel"]["value"])
@@ -638,7 +652,7 @@ def is_json(body: bytes) -> bool:
     return True
 
 
-def fetch_json(url: str) -> dict:
+def fetch_json(url: str, attempts: int = 4, min_wait: float = 0.0) -> dict:
     """Download a Wikimedia API answer as JSON, asking again if it arrives cut off.
 
     The body is parsed twice, once to check it and once here; the largest
@@ -647,14 +661,49 @@ def fetch_json(url: str) -> dict:
     request = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
     )
-    body = read_url(request, timeout=TIMEOUT_SECONDS, complete=is_json).body
+    body = read_url(
+        request,
+        timeout=TIMEOUT_SECONDS,
+        attempts=attempts,
+        complete=is_json,
+        min_wait=min_wait,
+    ).body
     return json.loads(body)
 
 
+def state_query(name: str) -> str:
+    """Return LEGISLATORS_QUERY for one state, found by its English name.
+
+    candidates_from() already relies on Wikidata's English state labels
+    being the names in NAME_BY_FIPS ("Illinois"), so the same names pick
+    the state here. A seat's position must still apply to that state, so
+    the country of Georgia never matches the state.
+    """
+    label = f"  ?state rdfs:label {json.dumps(name)}@en ."
+    return LEGISLATORS_QUERY.replace("WHERE {", f"WHERE {{\n{label}", 1)
+
+
 def query_wikidata() -> list[dict]:
-    """Ask Wikidata for every state legislator it shows as serving."""
-    url = f"{SPARQL_URL}?{urllib.parse.urlencode({'query': LEGISLATORS_QUERY, 'format': 'json'})}"
-    return fetch_json(url)["results"]["bindings"]
+    """Ask Wikidata for every state legislator it shows as serving, one state at a time.
+
+    From Render's network the whole answer (4 MB) stalled and was cut off
+    after 93 s, while one state's (about 100 KB) came whole in 7 s
+    (2026-12-07), so each state is asked on its own, one after another.
+    If any state still can't be read, the error is raised: a partial answer
+    would make the run remove the photos of everyone in the missing states.
+    """
+    bindings: list[dict] = []
+    for fips in sorted(STATES):
+        query = state_query(NAME_BY_FIPS[fips])
+        url = (
+            f"{SPARQL_URL}?{urllib.parse.urlencode({'query': query, 'format': 'json'})}"
+        )
+        answer = fetch_json(
+            url, attempts=WIKIDATA_ATTEMPTS, min_wait=WIKIDATA_RETRY_WAIT_SECONDS
+        )
+        bindings.extend(answer["results"]["bindings"])
+        sleep(WIKIDATA_PAUSE_SECONDS)
+    return bindings
 
 
 def metadata_field(info: dict, name: str) -> str:
@@ -765,7 +814,14 @@ def load(conn, dry_run: bool = False) -> Counter:
     tally["legislators"] = len({str(h["person_id"]) for h in holders})
     tally["official photos to fetch"] = len(officials)
     if dry_run:
-        matches, found_tally = match(holders, candidates_from(query_wikidata()))
+        # A dry run still reports what it can when Wikidata can't be read:
+        # the official photos need nothing from it.
+        try:
+            bindings = query_wikidata()
+        except Exception as exc:  # noqa: BLE001
+            tally[f"{WIKIDATA_UNREADABLE} ({type(exc).__name__})"] = 1
+            return tally
+        matches, found_tally = match(holders, candidates_from(bindings))
         tally.update(found_tally)
         tally["matched"] = len(matches)
         return tally
@@ -851,6 +907,10 @@ def main() -> None:
         tally = load(conn, dry_run=args.dry_run)
     for reason, count in sorted(tally.items(), key=lambda item: -item[1]):
         print(f"{count:>6}  {reason}")
+    if any(reason.startswith(WIKIDATA_UNREADABLE) for reason in tally):
+        sys.exit(
+            f"{WIKIDATA_UNREADABLE}; the official photos above need nothing from it"
+        )
 
 
 if __name__ == "__main__":

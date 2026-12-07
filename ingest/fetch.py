@@ -189,6 +189,7 @@ def read_url(
     complete: Callable[[bytes], bool] | None = None,
     before_attempt: Callable[[], None] | None = None,
     before_redirect: Callable[[str], None] | None = None,
+    min_wait: float = 0.0,
 ) -> Download:
     """Download a URL whole, trying up to `attempts` times before giving up.
 
@@ -205,7 +206,9 @@ def read_url(
     retry after a failure waits out the site's Crawl-delay too, not only
     the backoff. before_redirect, when given, runs with the new address
     before each redirect is followed (see CheckedRedirects); its
-    RedirectRefused is raised to the caller at once.
+    RedirectRefused is raised to the caller at once. min_wait, when given,
+    is the least time between two attempts, for a service that answers
+    quick retries worse than slow ones.
     """
     for attempt in range(1, attempts):
         asked = None
@@ -222,7 +225,7 @@ def read_url(
             failure = f"HTTP {error.code}"
         except NETWORK_ERRORS as error:
             failure = type(error).__name__
-        delay = max(backoff_delay(attempt), asked or 0)
+        delay = max(backoff_delay(attempt), asked or 0, min_wait)
         logger.warning(
             "%s failed with %s; trying again in %.1f s (attempt %d of %d)",
             address(request),

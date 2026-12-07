@@ -7,6 +7,7 @@ person is the one mistake the loader must never make.
 
 import hashlib
 import io
+import urllib.parse
 from collections import Counter
 from types import SimpleNamespace
 from typing import ClassVar
@@ -1023,6 +1024,103 @@ def test_wikimedia_failing_still_stores_official_photos_and_fails_the_run(
         f"WikimediaUnreadable: {source} could not be read (IncompleteBody); "
         "official photos kept: 1; Commons photos left as they were"
     )
+
+
+def test_wikidata_gets_three_tries_a_minute_apart(monkeypatch):
+    asked = set()
+
+    def read_url(request, timeout, attempts, complete, min_wait):
+        asked.add((attempts, min_wait))
+        return SimpleNamespace(body=b'{"results": {"bindings": []}}')
+
+    monkeypatch.setattr(sp, "read_url", read_url)
+    monkeypatch.setattr(sp, "WIKIDATA_PAUSE_SECONDS", 0)
+
+    assert sp.query_wikidata() == []
+    assert asked == {(3, 60.0)}
+
+
+def test_a_state_query_finds_the_state_by_its_english_name():
+    query = sp.state_query("Illinois")
+
+    assert '?state rdfs:label "Illinois"@en .' in query
+    # The rest of the query is unchanged: the state still has to be the
+    # one the seat's position applies to.
+    assert query.replace('  ?state rdfs:label "Illinois"@en .\n', "") == (
+        sp.LEGISLATORS_QUERY
+    )
+
+
+def test_wikidata_is_asked_one_state_at_a_time_and_the_answers_joined(monkeypatch):
+    asked = []
+
+    def fetch_json(url, attempts, min_wait):
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["query"][0]
+        name = query.split('rdfs:label "', 1)[1].split('"', 1)[0]
+        asked.append(name)
+        return {"results": {"bindings": [{"stateLabel": {"value": name}}]}}
+
+    monkeypatch.setattr(sp, "fetch_json", fetch_json)
+    monkeypatch.setattr(sp, "WIKIDATA_PAUSE_SECONDS", 0)
+
+    rows = sp.query_wikidata()
+
+    assert len(asked) == 50
+    assert asked[0] == "Alabama" and "District of Columbia" not in asked
+    assert [row["stateLabel"]["value"] for row in rows] == asked
+
+
+def test_one_state_wikidata_cant_answer_fails_the_whole_query(monkeypatch):
+    calls = []
+
+    def fetch_json(url, attempts, min_wait):
+        calls.append(url)
+        if len(calls) == 3:
+            raise IncompleteBody("cut off")
+        return {"results": {"bindings": [{"row": len(calls)}]}}
+
+    monkeypatch.setattr(sp, "fetch_json", fetch_json)
+    monkeypatch.setattr(sp, "WIKIDATA_PAUSE_SECONDS", 0)
+
+    with pytest.raises(IncompleteBody):
+        sp.query_wikidata()
+    assert len(calls) == 3  # it stops there; no partial answer is returned
+
+
+def test_a_dry_run_reports_what_it_can_when_wikidata_cant_be_read(
+    committing_conn, illinois_rep, wikimedia, state_site, monkeypatch
+):
+    monkeypatch.setattr(sp, "query_wikidata", cut_off)
+
+    tally = sp.load(committing_conn, dry_run=True)
+
+    assert tally["official photos to fetch"] == 1
+    assert tally["Wikidata could not be read (IncompleteBody)"] == 1
+    assert stored(committing_conn) == []
+
+
+def test_main_prints_the_tally_then_fails_when_wikidata_cant_be_read(
+    monkeypatch, capsys
+):
+    tally = Counter({"official photos to fetch": 423})
+    tally["Wikidata could not be read (HTTPError)"] = 1
+
+    class Connection:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(sp, "connect", Connection)
+    monkeypatch.setattr(sp, "load", lambda conn, dry_run: tally)
+    monkeypatch.setattr("sys.argv", ["state_photos", "--dry-run"])
+
+    with pytest.raises(SystemExit) as raised:
+        sp.main()
+
+    assert "423  official photos to fetch" in capsys.readouterr().out
+    assert str(raised.value).startswith("Wikidata could not be read")
 
 
 def test_a_mistake_of_our_own_is_not_blamed_on_wikimedia(

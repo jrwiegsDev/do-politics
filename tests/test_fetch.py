@@ -372,6 +372,22 @@ def test_a_retry_after_over_the_cap_waits_only_the_cap(monkeypatch, slept):
     assert slept == [MAX_RETRY_AFTER_SECONDS]
 
 
+def test_a_minimum_wait_lengthens_a_short_backoff(monkeypatch, slept):
+    fake_urlopen(monkeypatch, [http_error(502), FakeResponse(b"ok")])
+
+    read_url(URL, timeout=30, min_wait=60)
+
+    assert slept == [60]
+
+
+def test_a_retry_after_longer_than_the_minimum_wait_still_wins(monkeypatch, slept):
+    fake_urlopen(monkeypatch, [http_error(429, "90"), FakeResponse(b"ok")])
+
+    read_url(URL, timeout=30, min_wait=60)
+
+    assert slept == [90.0]
+
+
 @pytest.mark.parametrize("value", ["Wed, 09 Dec 2026 18:20:00 GMT", "soon", ""])
 def test_a_retry_after_that_is_not_seconds_keeps_the_backoff(monkeypatch, slept, value):
     fake_urlopen(monkeypatch, [http_error(429, value), FakeResponse(b"ok")])
