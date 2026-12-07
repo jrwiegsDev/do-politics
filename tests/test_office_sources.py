@@ -74,7 +74,9 @@ def answer(monkeypatch, result) -> list[int]:
     """
     attempts_asked = []
 
-    def read_url(request, timeout, max_bytes=None, attempts=4):
+    def read_url(request, timeout, max_bytes=None, attempts=4, before_attempt=None):
+        if before_attempt is not None:
+            before_attempt()
         attempts_asked.append(attempts)
         if isinstance(result, Exception):
             raise result
@@ -330,7 +332,9 @@ def test_blocking_chatgpt_from_one_folder_does_not_close_the_site(monkeypatch):
 def test_robots_txt_is_read_once_per_site(monkeypatch):
     reads = []
 
-    def read_url(request, timeout, max_bytes=None, attempts=4):
+    def read_url(request, timeout, max_bytes=None, attempts=4, before_attempt=None):
+        if before_attempt is not None:
+            before_attempt()
         reads.append(request.full_url)
         return Download(request.full_url, b"User-agent: *\nAllow: /\n")
 
@@ -351,7 +355,9 @@ def fetched(monkeypatch) -> list[str]:
     """Answer every download with a good page and record the addresses asked for."""
     asked: list[str] = []
 
-    def read_url(request, timeout, max_bytes=None, attempts=4):
+    def read_url(request, timeout, max_bytes=None, attempts=4, before_attempt=None):
+        if before_attempt is not None:
+            before_attempt()
         asked.append(request.full_url)
         return Download(request.full_url, page(LONG))
 
@@ -527,7 +533,9 @@ def answer_by_address(monkeypatch, bodies: dict) -> list[str]:
     """
     asked: list[str] = []
 
-    def read_url(request, timeout, max_bytes=None, attempts=4):
+    def read_url(request, timeout, max_bytes=None, attempts=4, before_attempt=None):
+        if before_attempt is not None:
+            before_attempt()
         url = request.full_url
         asked.append(url)
         result = bodies.get(url, http_error(url, 404))
@@ -755,6 +763,44 @@ def test_fetching_a_page_waits_its_turn_before_downloading(monkeypatch, clock):
     office_sources.fetch_page("https://example.gov/two", robots)
 
     assert clock.slept == [10, 10]
+
+
+def test_a_retry_after_a_failed_download_waits_the_whole_delay_too(monkeypatch, clock):
+    # The real read_url this time, with its own backoff made instant, so
+    # every second slept is the robots.txt wait.
+    robots = office_sources.Robots(pause=0)
+    rules = office_sources.RobotFileParser()
+    rules.parse(["User-agent: *", "Crawl-delay: 10"])
+    robots.sites["https://example.gov"] = rules
+    robots.last_asked["https://example.gov"] = clock.now[0]
+    outcomes = [urllib.error.URLError("connection reset"), page(LONG)]
+
+    class Answer:
+        def __init__(self, body):
+            self.body, self.url = body, "https://example.gov/page"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, size=-1):
+            return self.body
+
+    def urlopen(request, timeout, context=None):
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return Answer(outcome)
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("ingest.fetch.backoff_delay", lambda attempt: 0)
+
+    row = office_sources.fetch_page("https://example.gov/page", robots)
+
+    assert row["status"] == "ok"
+    assert clock.slept == [10, 10]  # before the first try, and before the retry
 
 
 def test_a_site_asking_for_longer_than_the_cap_is_not_fetched(monkeypatch, clock):

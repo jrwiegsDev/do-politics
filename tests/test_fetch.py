@@ -237,6 +237,35 @@ def test_without_a_check_any_body_is_returned_as_it_came(monkeypatch, waits):
     assert waits == []
 
 
+def test_before_attempt_runs_before_every_attempt_retries_included(monkeypatch, waits):
+    events = []
+    outcomes = [http_error(503), StallingResponse(TimeoutError("timed out"))]
+    outcomes.append(FakeResponse(b"ok"))
+
+    def urlopen(request, timeout, context=None):
+        events.append("request")
+        outcome = outcomes[events.count("request") - 1]
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+
+    read_url(URL, timeout=30, before_attempt=lambda: events.append("wait"))
+
+    assert events == ["wait", "request", "wait", "request", "wait", "request"]
+
+
+def test_before_attempt_runs_before_the_last_attempt_too(monkeypatch, waits):
+    fake_urlopen(monkeypatch, [http_error(503) for _ in range(ATTEMPTS)])
+    calls = []
+
+    with pytest.raises(urllib.error.HTTPError):
+        read_url(URL, timeout=30, before_attempt=lambda: calls.append(1))
+
+    assert len(calls) == ATTEMPTS
+
+
 @pytest.fixture
 def slept(monkeypatch):
     """Make every backoff 1.5 s and record each wait instead of taking it."""
