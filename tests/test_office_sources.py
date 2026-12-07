@@ -7,6 +7,7 @@ ones built here.
 import ssl
 import urllib.error
 from email.message import Message
+from types import SimpleNamespace
 
 import pytest
 from helpers import add_state_office, last_run
@@ -655,6 +656,145 @@ def test_a_page_that_redirects_to_a_closed_host_is_closed(monkeypatch):
     assert row["status"] == "robots"
     assert row["error"].startswith("redirects to www.sai.ok.gov, where robots.txt")
     assert row["text"] is None
+
+
+# Crawl-delay
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """A clock that moves only when the code sleeps. Returns the sleeps taken."""
+    now = [1000.0]
+    slept = []
+
+    def sleep(seconds):
+        if seconds > 0:
+            slept.append(seconds)
+            now[0] += seconds
+
+    fake = SimpleNamespace(monotonic=lambda: now[0], sleep=sleep)
+    monkeypatch.setattr(office_sources, "time", fake)
+    return SimpleNamespace(now=now, slept=slept)
+
+
+def robots_with(monkeypatch, rules: str, pause: float = 1.0) -> office_sources.Robots:
+    """A Robots whose every robots.txt says these rules, read for example.gov."""
+    answer(monkeypatch, rules.encode())
+    robots = office_sources.Robots(pause=pause)
+    robots.prime(["https://example.gov/page"])
+    return robots
+
+
+@pytest.mark.parametrize(
+    ("rules", "seconds"),
+    [
+        ("User-agent: *\nCrawl-delay: 10\n", 10.0),
+        ("User-agent: DoPolitics\nCrawl-delay: 30\n", 30.0),
+        ("User-agent: *\nRequest-rate: 1/5\n", 5.0),
+        ("User-agent: *\nCrawl-delay: 2\nRequest-rate: 1/5\n", 5.0),
+        ("User-agent: *\nDisallow:\n", 1.0),
+        ("User-agent: *\nCrawl-delay: 0\n", 1.0),
+        ("User-agent: OtherBot\nCrawl-delay: 60\n", 1.0),
+    ],
+    ids=[
+        "crawl-delay for everyone",
+        "crawl-delay for us",
+        "request-rate",
+        "the longer of the two",
+        "none asked",
+        "zero asked",
+        "another bot's group",
+    ],
+)
+def test_a_site_is_asked_as_far_apart_as_it_says_and_never_closer_than_the_pause(
+    monkeypatch, clock, rules, seconds
+):
+    robots = robots_with(monkeypatch, rules)
+
+    assert robots.delay("https://example.gov/page") == seconds
+
+
+def test_the_first_page_waits_its_turn_after_robots_txt(monkeypatch, clock):
+    robots = robots_with(monkeypatch, "User-agent: *\nCrawl-delay: 10\n", pause=0)
+    clock.slept.clear()
+    clock.now[0] += 3  # three seconds pass after robots.txt was read
+
+    robots.wait("https://example.gov/page")
+
+    assert clock.slept == [7]
+
+
+def test_each_later_page_waits_the_whole_delay(monkeypatch, clock):
+    robots = robots_with(monkeypatch, "User-agent: *\nCrawl-delay: 10\n", pause=0)
+    clock.slept.clear()
+
+    robots.wait("https://example.gov/one")
+    robots.wait("https://example.gov/two")
+
+    assert clock.slept == [10, 10]
+
+
+def test_sites_do_not_wait_for_each_other(monkeypatch, clock):
+    answer(monkeypatch, b"User-agent: *\nCrawl-delay: 10\n")
+    robots = office_sources.Robots(pause=0)
+    robots.prime(["https://a.example.gov/page", "https://b.example.gov/page"])
+    clock.now[0] += 10
+    clock.slept.clear()
+
+    robots.wait("https://a.example.gov/page")
+    robots.wait("https://b.example.gov/page")
+
+    assert clock.slept == []
+
+
+def test_fetching_a_page_waits_its_turn_before_downloading(monkeypatch, clock):
+    robots = robots_with(monkeypatch, "User-agent: *\nCrawl-delay: 10\n", pause=0)
+    clock.slept.clear()
+
+    office_sources.fetch_page("https://example.gov/one", robots)
+    office_sources.fetch_page("https://example.gov/two", robots)
+
+    assert clock.slept == [10, 10]
+
+
+def test_a_site_asking_for_longer_than_the_cap_is_not_fetched(monkeypatch, clock):
+    assert office_sources.MAX_CRAWL_DELAY_SECONDS == 300
+    robots = robots_with(monkeypatch, "User-agent: *\nCrawl-delay: 301\n")
+    asked = answer(monkeypatch, page(LONG))
+
+    row = office_sources.fetch_page("https://example.gov/page", robots)
+
+    assert row["status"] == "robots"
+    assert row["error"] == (
+        "robots.txt asks for 301 s between requests, more than the 300 s this job waits"
+    )
+    assert asked == []
+
+
+def test_a_site_asking_for_exactly_the_cap_is_still_fetched(monkeypatch, clock):
+    robots = robots_with(monkeypatch, "User-agent: *\nCrawl-delay: 300\n")
+
+    assert robots.allows("https://example.gov/page")
+
+
+def test_pages_are_taken_one_site_at_a_time_in_turn():
+    urls = [
+        "https://a.gov/1",
+        "https://a.gov/2",
+        "https://a.gov/3",
+        "https://b.gov/1",
+        "https://c.gov/1",
+        "https://c.gov/2",
+    ]
+
+    assert office_sources.in_turn(urls, office_sources.site_of) == [
+        "https://a.gov/1",
+        "https://b.gov/1",
+        "https://c.gov/1",
+        "https://a.gov/2",
+        "https://c.gov/2",
+        "https://a.gov/3",
+    ]
 
 
 def test_every_robots_txt_is_read_before_any_page(committing_conn, monkeypatch):

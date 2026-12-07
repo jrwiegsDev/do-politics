@@ -7,6 +7,7 @@ person is the one mistake the loader must never make.
 
 import hashlib
 import io
+from collections import Counter
 from types import SimpleNamespace
 from typing import ClassVar
 
@@ -701,15 +702,26 @@ def test_an_official_photo_names_its_terms(changes, license_name):
 
 
 class OpenRobots:
-    """Stands in for robots.txt: every page is open unless listed as closed."""
+    """Stands in for robots.txt: every page is open unless listed as closed.
+
+    events records each wait and download in order, so a test can see that
+    every download waited its turn first.
+    """
 
     closed: ClassVar[set[str]] = set()
+    events: ClassVar[list[tuple[str, str]]] = []
+
+    def __init__(self, pause=0):
+        self.pause = pause
 
     def prime(self, urls):
         pass
 
     def refused(self, url):
         return "robots.txt disallows this page" if url in self.closed else None
+
+    def wait(self, url):
+        self.events.append(("wait", url))
 
 
 @pytest.fixture
@@ -743,11 +755,13 @@ def state_site(committing_conn, illinois_rep, monkeypatch):
 
     def fake_read_url(request, timeout, max_bytes):
         downloads.append(request.full_url)
+        OpenRobots.events.append(("download", request.full_url))
         if isinstance(answer["body"], Exception):
             raise answer["body"]
         return SimpleNamespace(body=answer["body"])
 
     OpenRobots.closed = set()
+    OpenRobots.events = []
     monkeypatch.setattr(sp, "Robots", OpenRobots)
     monkeypatch.setattr(sp, "read_url", fake_read_url)
     monkeypatch.setattr(sp, "OFFICIAL_PAUSE_SECONDS", 0)
@@ -817,6 +831,47 @@ def test_an_official_photo_that_cant_be_stored_falls_back_to_commons(
 
     assert tally["official photo is not a JPEG or PNG"] == 1
     assert stored_source(committing_conn)[0][0] == "commons"
+
+
+def test_each_official_download_waits_its_turn_at_the_site_first(
+    committing_conn, illinois_rep, wikimedia, state_site
+):
+    sp.load(committing_conn)
+
+    assert OpenRobots.events == [
+        ("wait", "https://www.ilga.gov/jane.jpg"),
+        ("download", "https://www.ilga.gov/jane.jpg"),
+    ]
+
+
+def test_official_photos_are_fetched_one_site_at_a_time_in_turn(monkeypatch):
+    def portrait(person, url):
+        return sp.Official(person, url, url, None, terms(), "official portrait")
+
+    asked = []
+
+    class Recording(OpenRobots):
+        def wait(self, url):
+            asked.append(url)
+
+    def times_out(request, timeout, max_bytes):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(sp, "Robots", Recording)
+    monkeypatch.setattr(sp, "read_url", times_out)
+    officials = [
+        portrait("p1", "https://le.utah.gov/1.jpg"),
+        portrait("p2", "https://le.utah.gov/2.jpg"),
+        portrait("p3", "https://www.ncleg.gov/3.jpg"),
+    ]
+
+    sp.load_officials(None, officials, {}, Counter())
+
+    assert asked == [
+        "https://le.utah.gov/1.jpg",
+        "https://www.ncleg.gov/3.jpg",
+        "https://le.utah.gov/2.jpg",
+    ]
 
 
 def test_a_failed_official_download_keeps_the_photo_they_had(

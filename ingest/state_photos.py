@@ -62,7 +62,7 @@ from psycopg.rows import dict_row
 from ingest.db import connect
 from ingest.fetch import read_url
 from ingest.logs import configure_logging
-from ingest.office_sources import Robots
+from ingest.office_sources import Robots, in_turn, site_of
 from ingest.plain_text import html_to_text
 from ingest.runs import record_run
 from ingest.states import FIPS_BY_POSTAL, NAME_BY_FIPS, NON_VOTING
@@ -87,7 +87,8 @@ PAUSE_SECONDS = 0.25
 # Official sites serve their original files, some over 10 MB, which are
 # scaled down here unless their terms forbid altering them.
 OFFICIAL_MAX_BYTES = 20_000_000
-# A state site gets one request at a time with a longer pause than Commons.
+# A state site gets one request at a time, at least this far apart, or as
+# far apart as its robots.txt Crawl-delay asks (see office_sources.Robots).
 OFFICIAL_PAUSE_SECONDS = 1.0
 # Pillow refuses to decode a picture larger than this, so a small file that
 # claims to be enormous (a "decompression bomb") can't exhaust memory.
@@ -561,10 +562,10 @@ def load_officials(
     can't be stored are counted; that person may still get a Commons photo,
     unless a failed download leaves them the photo they had.
     """
-    robots = Robots()
+    robots = Robots(pause=OFFICIAL_PAUSE_SECONDS)
     robots.prime([found.url for found in officials])
     kept = set()
-    for found in officials:
+    for found in in_turn(officials, lambda found: site_of(found.url)):
         if why := robots.refused(found.url):
             # "robots.txt disallows this page for DoPolitics", or "robots.txt
             # could not be read" when a site's robots.txt can't be fetched.
@@ -577,6 +578,7 @@ def load_officials(
             tally["official unchanged"] += 1
             continue
         request = urllib.request.Request(found.url, headers={"User-Agent": USER_AGENT})
+        robots.wait(found.url)
         try:
             body = read_url(request, TIMEOUT_SECONDS, OFFICIAL_MAX_BYTES).body
         except Exception as exc:  # noqa: BLE001
@@ -585,8 +587,6 @@ def load_officials(
             if found.person_id in stored:
                 kept.add(found.person_id)
             continue
-        finally:
-            sleep(OFFICIAL_PAUSE_SECONDS)
         try:
             image, content_type = prepare(body, found.terms["no_alterations"])
         except Refused as reason:
