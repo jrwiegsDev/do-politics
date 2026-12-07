@@ -19,8 +19,12 @@ For each page:
   downloaded (status 'robots'). Robots says which pages are closed: those a
   site turns away from us or from AI agents, and every host of an
   organization one of whose hosts is closed.
-- Requests are paced, PAUSE_SECONDS after each, so a run asks each state's
-  servers for one page at a time.
+- Requests to one site are spaced as its robots.txt asks (Crawl-delay, or
+  Request-rate), counted from the robots.txt request itself, and never
+  closer than PAUSE_SECONDS. Pages are taken one site at a time in turn,
+  so a site asking for 120 seconds waits while other sites are asked. A
+  site asking for more than MAX_CRAWL_DELAY_SECONDS is not fetched (status
+  'robots', with the delay it asks for).
 - A body over MAX_BYTES is refused.
 - Each download waits TIMEOUT_SECONDS and is tried ATTEMPTS times, fewer
   than the federal loaders: a page this job misses waits for the next run,
@@ -46,6 +50,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from itertools import zip_longest
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 from xml.etree import ElementTree
@@ -64,6 +70,11 @@ from ingest.user_agent import USER_AGENT
 JOB = "office_sources"
 
 PAUSE_SECONDS = 1.0
+# A site whose robots.txt asks for more than this between requests is left
+# out rather than fetched: honoring it would hold a run for hours, and going
+# faster than a site asks is not an option. The longest any source asked
+# for on 2026-12-07 was 120 s (www.azleg.gov).
+MAX_CRAWL_DELAY_SECONDS = 300.0
 # A page this job can't read just waits for the next run, so a site that
 # never answers gets two 20-second tries (about 42 s), not fetch.py's
 # default of four tries.
@@ -338,6 +349,13 @@ class Robots:
     Claude-User or for Claude-Web, or when it blocks ChatGPT-User or
     Perplexity-User from the whole site.
 
+    Each site is asked no more often than its robots.txt Crawl-delay or
+    Request-rate allows, and never closer than the pause: wait() sleeps
+    until the site's turn, counting from our last request there, the
+    robots.txt request included. Python's robotparser reads both rules from
+    our own group, else the * group; it reads Crawl-delay only as whole
+    seconds.
+
     A robots.txt answering 401 or 403 closes its host, as Python's own
     robotparser takes it. When a group naming an AI agent bars the whole
     site, every host of the same organization (see organization()) is closed
@@ -354,6 +372,8 @@ class Robots:
         self.forbidden: dict[str, int] = {}
         # organization -> the closed host that closed it
         self.closed: dict[str, str] = {}
+        # site -> when we last sent it a request (time.monotonic())
+        self.last_asked: dict[str, float] = {}
 
     def allows(self, url: str) -> bool:
         return self.refused(url) is None
@@ -428,7 +448,36 @@ class Robots:
         for agent in SITE_AGENTS:
             if not parser.can_fetch(agent, f"{site}/"):
                 return f"robots.txt disallows the whole site for {agent}"
+        delay = self.delay(url)
+        if delay > MAX_CRAWL_DELAY_SECONDS:
+            return (
+                f"robots.txt asks for {delay:g} s between requests, more than "
+                f"the {MAX_CRAWL_DELAY_SECONDS:g} s this job waits"
+            )
         return None
+
+    def delay(self, url: str) -> float:
+        """Return the seconds to leave between two requests to the URL's site."""
+        parser = self.sites.get(site_of(url))
+        asked = 0.0
+        if parser is not None:
+            crawl_delay = parser.crawl_delay(USER_AGENT)
+            if crawl_delay:
+                asked = float(crawl_delay)
+            rate = parser.request_rate(USER_AGENT)
+            if rate and rate.requests:
+                asked = max(asked, rate.seconds / rate.requests)
+        return max(self.pause, asked)
+
+    def wait(self, url: str) -> None:
+        """Sleep until the URL's site may be asked again, then count this request."""
+        site = site_of(url)
+        last = self.last_asked.get(site)
+        if last is not None:
+            remaining = last + self.delay(url) - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+        self.last_asked[site] = time.monotonic()
 
     def unreadable(self, url: str) -> str | None:
         """Return why the URL's robots.txt couldn't be read, or None if it was."""
@@ -458,8 +507,23 @@ class Robots:
             self.unread[site] = f"{type(error).__name__}: {error}"
             return None
         finally:
+            # The robots.txt request counts: the first page waits its turn too.
+            self.last_asked[site] = time.monotonic()
             time.sleep(self.pause)
         return parser
+
+
+def in_turn[T](items: list[T], site: Callable[[T], str]) -> list[T]:
+    """Order items one site at a time in turn: a1, b1, c1, a2, c2, a3.
+
+    Each site keeps its own order. A site with a long Crawl-delay then waits
+    while the other sites are asked, rather than holding up the whole run.
+    """
+    queues: dict[str, list[T]] = {}
+    for item in items:
+        queues.setdefault(site(item), []).append(item)
+    rounds = zip_longest(*queues.values())
+    return [item for round_ in rounds for item in round_ if item is not None]
 
 
 def tidy(raw: str) -> str:
@@ -550,14 +614,13 @@ def fetch_page(url: str, robots: Robots) -> dict:
                 "error": f"robots.txt could not be read ({reason})",
             }
         return row | {"status": "robots", "error": robots.refused(url)}
+    robots.wait(url)
     try:
         download = read_url(request(url), TIMEOUT_SECONDS, MAX_BYTES, ATTEMPTS)
     except urllib.error.HTTPError as error:
         return row | {"status": "failed", "error": f"HTTP {error.code}"}
     except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as error:
         return row | {"status": "failed", "error": f"{type(error).__name__}: {error}"}
-    finally:
-        time.sleep(robots.pause)
 
     # A page that redirects to a closed host is closed too; its body is dropped.
     if site_of(download.url) != site_of(url) and not robots.allows(download.url):
@@ -606,6 +669,7 @@ def fetch_all(
             PAGES_TO_FETCH_SQL, {"all": refetch_all, "refetch_days": REFETCH_DAYS}
         )
     ][:limit]
+    urls = in_turn(urls, site_of)
     robots.prime(urls)
     counts: dict[str, int] = {}
     with record_run(conn, JOB, f"{len(urls)} pages") as run:
