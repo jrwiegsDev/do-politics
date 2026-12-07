@@ -17,6 +17,7 @@ import ssl
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import certifi
@@ -27,15 +28,28 @@ import certifi
 # again a minute later.
 RETRY_STATUSES = frozenset({403, 429, 500, 502, 503, 504})
 
+
+class IncompleteBody(Exception):
+    """A body that arrived whole by the network's measure but fails the caller's check.
+
+    Wikidata's query service streams its answer with no length announced,
+    so when it stops partway (as it did twice from Render on 2026-12-06)
+    nothing at the network level notices: the status was 200 and the
+    connection closed cleanly. Only the caller can tell, by trying to read it.
+    """
+
+
 # Failures of the network, not the address. URLError: no connection.
 # TimeoutError: the server went quiet, before the headers or partway through
 # the body. ConnectionError: it hung up. IncompleteRead: the body ended
-# before the length its headers promised.
+# before the length its headers promised. IncompleteBody: the same, for an
+# answer that promised no length.
 NETWORK_ERRORS = (
     urllib.error.URLError,
     TimeoutError,
     ConnectionError,
     http.client.IncompleteRead,
+    IncompleteBody,
 )
 
 ATTEMPTS = 4
@@ -48,6 +62,10 @@ ATTEMPTS = 4
 # are still checked as create_default_context() always checks them.
 TLS_CONTEXT = ssl.create_default_context(cafile=certifi.where())
 BASE_DELAY_SECONDS = 1.0
+# A 429 or 503 may say how long to wait in a Retry-After header, and
+# Wikimedia asks automated clients to honor it. A server asking for longer
+# than this gets this long, so one site can't stall a nightly job for an hour.
+MAX_RETRY_AFTER_SECONDS = 120.0
 
 # A helper logs; each loader's main decides where the lines go.
 logger = logging.getLogger(__name__)
@@ -70,18 +88,34 @@ def backoff_delay(attempt: int) -> float:
     return BASE_DELAY_SECONDS * 2 ** (attempt - 1) + random.uniform(0, 1)
 
 
+def retry_after(error: urllib.error.HTTPError) -> float | None:
+    """Return the seconds a Retry-After header asks for, or None without one.
+
+    Only the number-of-seconds form is read; the rarer date form, or
+    anything unreadable, falls back to the usual wait.
+    """
+    value = error.headers.get("Retry-After") if error.headers else None
+    if value is None or not value.strip().isdigit():
+        return None
+    return min(float(value), MAX_RETRY_AFTER_SECONDS)
+
+
 def address(request: urllib.request.Request | str) -> str:
     """Return the address a request asks for, without its headers."""
     return request if isinstance(request, str) else request.full_url
 
 
 def read_once(
-    request: urllib.request.Request | str, timeout: float, max_bytes: int | None
+    request: urllib.request.Request | str,
+    timeout: float,
+    max_bytes: int | None,
+    complete: Callable[[bytes], bool] | None = None,
 ) -> Download:
     """Make one attempt: connect, read the headers, then read the body to the end.
 
     With max_bytes, one byte more than allowed is read, so a body that is
-    too large is caught without reading the rest of it.
+    too large is caught without reading the rest of it. With complete, a
+    body it rejects raises IncompleteBody, which is tried again.
     """
     with urllib.request.urlopen(
         request, timeout=timeout, context=TLS_CONTEXT
@@ -92,6 +126,8 @@ def read_once(
             body = response.read(max_bytes + 1)
             if len(body) > max_bytes:
                 raise ValueError(f"{address(request)} is over {max_bytes} bytes")
+        if complete is not None and not complete(body):
+            raise IncompleteBody(f"{address(request)} sent an incomplete answer")
         return Download(response.url, body)
 
 
@@ -100,6 +136,7 @@ def read_url(
     timeout: float,
     max_bytes: int | None = None,
     attempts: int = ATTEMPTS,
+    complete: Callable[[bytes], bool] | None = None,
 ) -> Download:
     """Download a URL whole, trying up to `attempts` times before giving up.
 
@@ -108,19 +145,24 @@ def read_url(
     The last attempt sits outside the loop, so its failure is raised to the
     caller as it is. A job that visits many sites it doesn't depend on can
     pass fewer attempts, so one site that never answers costs less time.
+    complete, when given, says whether a body is whole (a JSON loader
+    passes "does it parse?"); one it rejects is tried again like a body
+    cut short. A Retry-After header lengthens the wait, never shortens it.
     """
     for attempt in range(1, attempts):
+        asked = None
         try:
-            return read_once(request, timeout, max_bytes)
+            return read_once(request, timeout, max_bytes, complete)
         except urllib.error.HTTPError as error:
             # Checked first: an HTTPError is also a URLError.
             if error.code not in RETRY_STATUSES:
                 raise
+            asked = retry_after(error)
             error.close()
             failure = f"HTTP {error.code}"
         except NETWORK_ERRORS as error:
             failure = type(error).__name__
-        delay = backoff_delay(attempt)
+        delay = max(backoff_delay(attempt), asked or 0)
         logger.warning(
             "%s failed with %s; trying again in %.1f s (attempt %d of %d)",
             address(request),
@@ -130,4 +172,4 @@ def read_url(
             attempts,
         )
         time.sleep(delay)
-    return read_once(request, timeout, max_bytes)
+    return read_once(request, timeout, max_bytes, complete)

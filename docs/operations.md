@@ -409,11 +409,13 @@ State officials' photos come from official state sites whose terms allow it, the
 1. `render ssh dopolitics --ephemeral`
 2. `cd /opt/render/project/src`
 3. `uv sync --frozen --no-dev`
-4. `python -m ingest.state_photos --dry-run` (a minute or two; reports how many legislators matched on Commons, why the rest did not, and how many official photos there are to fetch; stores nothing. On 2026-12-06 locally: 424 official photos to fetch.)
-5. `python -m ingest.state_photos` (official photos first, one file a second, then Commons; about 10 minutes when most Commons photos are unchanged. It ends with a tally: on 2026-12-06 locally, 363 "official stored", 1,189 Commons photos kept, and lines such as "official photo skipped: robots.txt could not be read" (Michigan House, whose server doesn't send its full certificate chain) and "photo that may not be altered is over 1 MB". A later run downloads only changed photos.)
+4. `python -m ingest.state_photos --dry-run` (a minute or two; reports how many legislators matched on Commons, why the rest did not, and how many official photos there are to fetch; stores nothing. On 2026-12-07 locally: 423 official photos to fetch.)
+5. `python -m ingest.state_photos` (official photos first, one file a second, then Commons; about 10 minutes when most Commons photos are unchanged. It ends with a tally: on 2026-12-07 locally, 365 official photos (363 unchanged, 2 stored), 1,189 Commons photos kept, and lines such as "official photo skipped: robots.txt could not be read" (Michigan House, whose server doesn't send its full certificate chain) and "photo that may not be altered is over 1 MB". A later run downloads only changed photos.)
 6. `exit`
 
 A failed download keeps whatever photo that person had; run it again to retry. A person whose official photo can't be stored gets a Commons photo instead, when there is one.
+
+If the run ends with `WikimediaUnreadable: Wikidata could not be read (...)` (or `Commons`), Wikimedia stayed busy or cut its answers short through every retry, as it did from Render on 2026-12-06. The `WARNING ingest.fetch` lines above it show each try. Nothing is lost: the official photos were committed first (the error says how many), and no Commons photo was removed. The run shows as failed in `ingestion_runs`. Wait a while and run step 5 again; Wikidata's query service limits how much each client may ask per minute, and a `Retry-After` it sends is waited out (up to two minutes).
 
 ### When the state offices job fails on a state file
 

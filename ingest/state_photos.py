@@ -34,6 +34,12 @@ it, and with the Wikidata item and the facts it was matched on.
 The photos are kept in the database, like members' photos, and served from
 this site, so a visitor's browser never asks Wikimedia for anything.
 --dry-run reports the matches and stores nothing.
+
+Official photos are stored and committed before Wikimedia is asked
+anything, since they need nothing from it. If Wikidata or Commons still
+can't be read after the retries, the run is recorded as failed, the
+official photos stay, and every Commons photo is left as it was: nobody
+loses a photo because Wikimedia was busy.
 """
 
 import argparse
@@ -270,6 +276,10 @@ class Official:
 
 class Refused(Exception):
     """A downloaded official photo that can't be stored; the message says why."""
+
+
+class WikimediaUnreadable(Exception):
+    """Wikidata or Commons couldn't be read; the official photos were kept."""
 
 
 @dataclass(frozen=True)
@@ -596,12 +606,25 @@ def load_officials(
     return kept
 
 
+def is_json(body: bytes) -> bool:
+    """Say whether a body parses as JSON: an answer cut off partway doesn't."""
+    try:
+        json.loads(body)
+    except ValueError:
+        return False
+    return True
+
+
 def fetch_json(url: str) -> dict:
-    """Download a Wikimedia API answer as JSON."""
+    """Download a Wikimedia API answer as JSON, asking again if it arrives cut off.
+
+    The body is parsed twice, once to check it and once here; the largest
+    answer, Wikidata's 4 MB, takes a few hundredths of a second each time.
+    """
     request = urllib.request.Request(
         url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"}
     )
-    body = read_url(request, timeout=TIMEOUT_SECONDS).body
+    body = read_url(request, timeout=TIMEOUT_SECONDS, complete=is_json).body
     return json.loads(body)
 
 
@@ -690,29 +713,59 @@ def download_image(url: str) -> tuple[bytes, str]:
     raise ValueError(f"{url} is not a JPEG or PNG image")
 
 
+def unreadable(source: str, exc: Exception, kept: int) -> WikimediaUnreadable:
+    """Name what failed and what was kept, for the run's error and the log.
+
+    The cause's own message is left to the traceback: for Wikidata it
+    carries the whole query in its address.
+    """
+    return WikimediaUnreadable(
+        f"{source} could not be read ({type(exc).__name__}); official photos "
+        f"kept: {kept}; Commons photos left as they were"
+    )
+
+
 def load(conn, dry_run: bool = False) -> Counter:
     """Store each official's photo, as one recorded run. Returns the tally.
 
     A photo from a state site whose terms allow it comes first; anyone
-    without one gets a Commons photo when the match is certain.
+    without one gets a Commons photo when the match is certain. Official
+    photos are committed before Wikimedia is asked, so a Wikimedia failure
+    keeps them, removes nothing, and raises WikimediaUnreadable.
     """
     with conn.cursor(row_factory=dict_row) as cur:
         holders = cur.execute(HOLDERS_SQL).fetchall()
         officials = officials_from(
             cur.execute(OFFICIALS_SQL).fetchall(), cur.execute(TERMS_SQL).fetchall()
         )
-    matches, tally = match(holders, candidates_from(query_wikidata()))
+    tally = Counter()
     tally["legislators"] = len({str(h["person_id"]) for h in holders})
-    tally["matched"] = len(matches)
     tally["official photos to fetch"] = len(officials)
     if dry_run:
+        matches, found_tally = match(holders, candidates_from(query_wikidata()))
+        tally.update(found_tally)
+        tally["matched"] = len(matches)
         return tally
 
     with record_run(conn, JOB, "state sites, wikidata, commons") as run:
         stored = dict(conn.execute(STORED_SQL).fetchall())
         kept = load_officials(conn, officials, stored, tally)
+        run.rows_loaded = len(kept)
+        run.commit(conn)
+        # Each failure is raised before the DELETE below, so no Commons
+        # photo is removed; the official photos are already committed.
+        try:
+            bindings = query_wikidata()
+        except Exception as exc:
+            raise unreadable("Wikidata", exc, len(kept)) from exc
+        matches, found_tally = match(holders, candidates_from(bindings))
+        tally.update(found_tally)
+        tally["matched"] = len(matches)
         matches = [found for found in matches if found.person_id not in kept]
-        files = commons_files(sorted({m.file_name for m in matches}))
+        try:
+            files = commons_files(sorted({m.file_name for m in matches}))
+        except Exception as exc:
+            raise unreadable("Commons", exc, len(kept)) from exc
         for found in matches:
             info = files.get(found.file_name)
             if info is None:

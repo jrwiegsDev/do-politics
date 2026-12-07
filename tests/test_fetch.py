@@ -12,7 +12,15 @@ from pathlib import Path
 
 import pytest
 
-from ingest.fetch import ATTEMPTS, TLS_CONTEXT, Download, backoff_delay, read_url
+from ingest.fetch import (
+    ATTEMPTS,
+    MAX_RETRY_AFTER_SECONDS,
+    TLS_CONTEXT,
+    Download,
+    IncompleteBody,
+    backoff_delay,
+    read_url,
+)
 from ingest.logs import LOG_FORMAT, configure_logging
 from ingest.votes import fetch_xml
 
@@ -55,8 +63,11 @@ class TrackedHTTPError(urllib.error.HTTPError):
         super().close()
 
 
-def http_error(code: int) -> TrackedHTTPError:
-    return TrackedHTTPError(URL, code, "error", Message(), None)
+def http_error(code: int, retry_after: str | None = None) -> TrackedHTTPError:
+    headers = Message()
+    if retry_after is not None:
+        headers["Retry-After"] = retry_after
+    return TrackedHTTPError(URL, code, "error", headers, None)
 
 
 @pytest.fixture
@@ -191,6 +202,81 @@ def test_a_caller_can_ask_for_fewer_attempts(monkeypatch, waits):
         read_url(URL, timeout=30, attempts=2)
     assert len(calls) == 2
     assert waits == [1]
+
+
+def ends_with_brace(body: bytes) -> bool:
+    return body.endswith(b"}")
+
+
+def test_a_body_the_caller_finds_incomplete_is_tried_again(monkeypatch, waits):
+    # Wikidata on 2026-12-06: status 200, a clean close, and JSON cut off
+    # partway, which only the caller can notice.
+    calls = fake_urlopen(
+        monkeypatch, [FakeResponse(b'{"results": {"bin'), FakeResponse(b"{}")]
+    )
+
+    assert read_url(URL, timeout=30, complete=ends_with_brace).body == b"{}"
+    assert len(calls) == 2
+    assert waits == [1]
+
+
+def test_a_body_incomplete_every_time_raises_after_the_last_attempt(monkeypatch, waits):
+    cut = [FakeResponse(b'{"cut') for _ in range(ATTEMPTS)]
+    calls = fake_urlopen(monkeypatch, cut)
+
+    with pytest.raises(IncompleteBody, match="sent an incomplete answer"):
+        read_url(URL, timeout=30, complete=ends_with_brace)
+    assert len(calls) == ATTEMPTS
+    assert waits == [1, 2, 3]
+
+
+def test_without_a_check_any_body_is_returned_as_it_came(monkeypatch, waits):
+    fake_urlopen(monkeypatch, [FakeResponse(b'{"cut')])
+
+    assert read_url(URL, timeout=30).body == b'{"cut'
+    assert waits == []
+
+
+@pytest.fixture
+def slept(monkeypatch):
+    """Make every backoff 1.5 s and record each wait instead of taking it."""
+    taken = []
+    monkeypatch.setattr("ingest.fetch.backoff_delay", lambda attempt: 1.5)
+    monkeypatch.setattr("ingest.fetch.time.sleep", taken.append)
+    return taken
+
+
+@pytest.mark.parametrize("code", [429, 503])
+def test_a_retry_after_longer_than_the_backoff_is_waited(monkeypatch, slept, code):
+    fake_urlopen(monkeypatch, [http_error(code, "30"), FakeResponse(b"ok")])
+
+    assert read_url(URL, timeout=30).body == b"ok"
+    assert slept == [30.0]
+
+
+def test_a_retry_after_shorter_than_the_backoff_does_not_shorten_it(monkeypatch, slept):
+    fake_urlopen(monkeypatch, [http_error(429, "0"), FakeResponse(b"ok")])
+
+    read_url(URL, timeout=30)
+
+    assert slept == [1.5]
+
+
+def test_a_retry_after_over_the_cap_waits_only_the_cap(monkeypatch, slept):
+    fake_urlopen(monkeypatch, [http_error(429, "3600"), FakeResponse(b"ok")])
+
+    read_url(URL, timeout=30)
+
+    assert slept == [MAX_RETRY_AFTER_SECONDS]
+
+
+@pytest.mark.parametrize("value", ["Wed, 09 Dec 2026 18:20:00 GMT", "soon", ""])
+def test_a_retry_after_that_is_not_seconds_keeps_the_backoff(monkeypatch, slept, value):
+    fake_urlopen(monkeypatch, [http_error(429, value), FakeResponse(b"ok")])
+
+    read_url(URL, timeout=30)
+
+    assert slept == [1.5]
 
 
 def test_a_failed_response_is_closed_before_trying_again(monkeypatch, waits):
@@ -341,6 +427,24 @@ def test_a_body_cut_short_is_named_in_the_log(monkeypatch, waits, warnings):
 
     [message] = logged(warnings)
     assert f"{URL} failed with IncompleteRead;" in message
+
+
+def test_an_incomplete_body_is_named_in_the_log(monkeypatch, waits, warnings):
+    fake_urlopen(monkeypatch, [FakeResponse(b'{"cut'), FakeResponse(b"{}")])
+
+    read_url(URL, timeout=30, complete=ends_with_brace)
+
+    [message] = logged(warnings)
+    assert f"{URL} failed with IncompleteBody;" in message
+
+
+def test_the_log_gives_the_retry_after_wait_it_takes(monkeypatch, slept, warnings):
+    fake_urlopen(monkeypatch, [http_error(429, "30"), FakeResponse(b"ok")])
+
+    read_url(URL, timeout=30)
+
+    [message] = logged(warnings)
+    assert "failed with HTTP 429; trying again in 30.0 s (attempt 1 of 4)" in message
 
 
 def test_nothing_is_logged_when_the_first_try_works(monkeypatch, waits, warnings):
