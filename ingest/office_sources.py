@@ -16,7 +16,9 @@ when its text is over REFETCH_DAYS old; --all fetches every page again.
 
 For each page:
 - robots.txt is read first, once per site, and a page it closes is never
-  downloaded (status 'robots'). Robots says which pages are closed: those a
+  downloaded (status 'robots'). A redirect is followed only after the new
+  address passes the same check and waits its site's turn, so a closed
+  host is never asked, even by a redirect. Robots says which pages are closed: those a
   site turns away from us or from AI agents, and every host of an
   organization one of whose hosts is closed.
 - Requests to one site are spaced as its robots.txt asks (Crawl-delay, or
@@ -64,7 +66,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
 from ingest.db import connect
-from ingest.fetch import read_url
+from ingest.fetch import RedirectRefused, read_url
 from ingest.logs import configure_logging
 from ingest.runs import record_run
 from ingest.user_agent import USER_AGENT
@@ -471,6 +473,17 @@ class Robots:
                 asked = max(asked, rate.seconds / rate.requests)
         return max(self.pause, asked)
 
+    def follow(self, url: str) -> None:
+        """Run before following a redirect to url: refuse it if closed, else wait its turn.
+
+        The new site's robots.txt, and its organization's, are read first
+        when this run hasn't read them yet, as prime() reads them.
+        """
+        self.prime([url])
+        if why := self.refused(url):
+            raise RedirectRefused(url, why)
+        self.wait(url)
+
     def wait(self, url: str) -> None:
         """Sleep until the URL's site may be asked again, then count this request."""
         site = site_of(url)
@@ -623,20 +636,20 @@ def fetch_page(url: str, robots: Robots) -> dict:
             MAX_BYTES,
             ATTEMPTS,
             before_attempt=partial(robots.wait, url),
+            before_redirect=robots.follow,
         )
+    except RedirectRefused as refusal:
+        # A page that redirects to a closed host is closed too, and the
+        # closed host is never asked for it.
+        status = "failed" if robots.unreadable(refusal.url) else "robots"
+        return row | {
+            "status": status,
+            "error": f"redirects to {host_of(refusal.url)}, where {refusal.reason}",
+        }
     except urllib.error.HTTPError as error:
         return row | {"status": "failed", "error": f"HTTP {error.code}"}
     except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as error:
         return row | {"status": "failed", "error": f"{type(error).__name__}: {error}"}
-
-    # A page that redirects to a closed host is closed too; its body is dropped.
-    if site_of(download.url) != site_of(url) and not robots.allows(download.url):
-        why = robots.refused(download.url)
-        status = "failed" if robots.unreadable(download.url) else "robots"
-        return row | {
-            "status": status,
-            "error": f"redirects to {host_of(download.url)}, where {why}",
-        }
 
     try:
         content_type, text = read_page(download.body)

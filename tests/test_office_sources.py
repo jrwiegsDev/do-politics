@@ -74,7 +74,14 @@ def answer(monkeypatch, result) -> list[int]:
     """
     attempts_asked = []
 
-    def read_url(request, timeout, max_bytes=None, attempts=4, before_attempt=None):
+    def read_url(
+        request,
+        timeout,
+        max_bytes=None,
+        attempts=4,
+        before_attempt=None,
+        before_redirect=None,
+    ):
         if before_attempt is not None:
             before_attempt()
         attempts_asked.append(attempts)
@@ -332,7 +339,14 @@ def test_blocking_chatgpt_from_one_folder_does_not_close_the_site(monkeypatch):
 def test_robots_txt_is_read_once_per_site(monkeypatch):
     reads = []
 
-    def read_url(request, timeout, max_bytes=None, attempts=4, before_attempt=None):
+    def read_url(
+        request,
+        timeout,
+        max_bytes=None,
+        attempts=4,
+        before_attempt=None,
+        before_redirect=None,
+    ):
         if before_attempt is not None:
             before_attempt()
         reads.append(request.full_url)
@@ -355,7 +369,14 @@ def fetched(monkeypatch) -> list[str]:
     """Answer every download with a good page and record the addresses asked for."""
     asked: list[str] = []
 
-    def read_url(request, timeout, max_bytes=None, attempts=4, before_attempt=None):
+    def read_url(
+        request,
+        timeout,
+        max_bytes=None,
+        attempts=4,
+        before_attempt=None,
+        before_redirect=None,
+    ):
         if before_attempt is not None:
             before_attempt()
         asked.append(request.full_url)
@@ -533,7 +554,14 @@ def answer_by_address(monkeypatch, bodies: dict) -> list[str]:
     """
     asked: list[str] = []
 
-    def read_url(request, timeout, max_bytes=None, attempts=4, before_attempt=None):
+    def read_url(
+        request,
+        timeout,
+        max_bytes=None,
+        attempts=4,
+        before_attempt=None,
+        before_redirect=None,
+    ):
         if before_attempt is not None:
             before_attempt()
         url = request.full_url
@@ -542,7 +570,11 @@ def answer_by_address(monkeypatch, bodies: dict) -> list[str]:
         if isinstance(result, Exception):
             raise result
         if isinstance(result, tuple):
-            return Download(*result)
+            final, body = result
+            if before_redirect is not None:
+                before_redirect(final)
+            asked.append(final)
+            return Download(final, body)
         return Download(url, result)
 
     monkeypatch.setattr(office_sources, "read_url", read_url)
@@ -646,7 +678,7 @@ def test_a_robots_txt_answering_403_closes_the_site(monkeypatch):
 
 
 def test_a_page_that_redirects_to_a_closed_host_is_closed(monkeypatch):
-    answer_by_address(
+    asked = answer_by_address(
         monkeypatch,
         {
             "https://oklahoma.gov/auditor.html": (
@@ -664,6 +696,7 @@ def test_a_page_that_redirects_to_a_closed_host_is_closed(monkeypatch):
     assert row["status"] == "robots"
     assert row["error"].startswith("redirects to www.sai.ok.gov, where robots.txt")
     assert row["text"] is None
+    assert "https://www.sai.ok.gov/" not in asked  # the closed host is never asked
 
 
 # Crawl-delay
@@ -794,13 +827,34 @@ def test_a_retry_after_a_failed_download_waits_the_whole_delay_too(monkeypatch, 
             raise outcome
         return Answer(outcome)
 
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    # fetch_page checks redirects, so read_url opens through checked_opener.
+    monkeypatch.setattr(
+        "ingest.fetch.checked_opener",
+        lambda before_redirect: SimpleNamespace(open=urlopen),
+    )
     monkeypatch.setattr("ingest.fetch.backoff_delay", lambda attempt: 0)
 
     row = office_sources.fetch_page("https://example.gov/page", robots)
 
     assert row["status"] == "ok"
     assert clock.slept == [10, 10]  # before the first try, and before the retry
+
+
+def test_a_redirect_on_the_same_site_waits_the_whole_delay_too(monkeypatch, clock):
+    asked = answer_by_address(
+        monkeypatch,
+        {
+            "https://example.gov/robots.txt": b"User-agent: *\nCrawl-delay: 10\n",
+            "https://example.gov/old": ("https://example.gov/new", page(LONG)),
+        },
+    )
+
+    row = office_sources.fetch_page("https://example.gov/old", office_sources.Robots(0))
+
+    assert row["status"] == "ok"
+    pages = [url for url in asked if not url.endswith("/robots.txt")]
+    assert pages == ["https://example.gov/old", "https://example.gov/new"]
+    assert clock.slept == [10, 10]  # before the page, and before its redirect
 
 
 def test_a_site_asking_for_longer_than_the_cap_is_not_fetched(monkeypatch, clock):

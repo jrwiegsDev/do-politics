@@ -39,6 +39,43 @@ class IncompleteBody(Exception):
     """
 
 
+class RedirectRefused(Exception):
+    """A redirect the caller won't follow, refused before the new address is asked.
+
+    Raised from a before_redirect check: the new site's robots.txt closes it,
+    or the new address is somewhere the caller may not fetch from. Never
+    tried again: asking again would be redirected the same way.
+    """
+
+    def __init__(self, url: str, reason: str) -> None:
+        super().__init__(f"redirects to {url}, where {reason}")
+        self.url = url
+        self.reason = reason
+
+
+class CheckedRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only after the caller's check has run on the new address.
+
+    urllib follows redirects inside one urlopen() call, so without this a
+    redirect is a second request the caller never sees: to the same site,
+    sooner than its Crawl-delay allows, or to another site before its
+    robots.txt was read. before_redirect(new_url) may wait, or raise
+    RedirectRefused to stop before anything is sent there.
+    """
+
+    def __init__(self, before_redirect: Callable[[str], None]) -> None:
+        super().__init__()
+        self.before_redirect = before_redirect
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        try:
+            self.before_redirect(newurl)
+        except BaseException:
+            fp.close()  # the redirect answer itself, left unread
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
 # Failures of the network, not the address. URLError: no connection.
 # TimeoutError: the server went quiet, before the headers or partway through
 # the body. ConnectionError: it hung up. IncompleteRead: the body ended
@@ -105,11 +142,22 @@ def address(request: urllib.request.Request | str) -> str:
     return request if isinstance(request, str) else request.full_url
 
 
+def checked_opener(
+    before_redirect: Callable[[str], None],
+) -> urllib.request.OpenerDirector:
+    """Return an opener that trusts TLS_CONTEXT and checks each redirect first."""
+    return urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=TLS_CONTEXT),
+        CheckedRedirects(before_redirect),
+    )
+
+
 def read_once(
     request: urllib.request.Request | str,
     timeout: float,
     max_bytes: int | None,
     complete: Callable[[bytes], bool] | None = None,
+    before_redirect: Callable[[str], None] | None = None,
 ) -> Download:
     """Make one attempt: connect, read the headers, then read the body to the end.
 
@@ -117,9 +165,11 @@ def read_once(
     too large is caught without reading the rest of it. With complete, a
     body it rejects raises IncompleteBody, which is tried again.
     """
-    with urllib.request.urlopen(
-        request, timeout=timeout, context=TLS_CONTEXT
-    ) as response:
+    if before_redirect is None:
+        opened = urllib.request.urlopen(request, timeout=timeout, context=TLS_CONTEXT)
+    else:
+        opened = checked_opener(before_redirect).open(request, timeout=timeout)
+    with opened as response:
         if max_bytes is None:
             body = response.read()
         else:
@@ -138,6 +188,7 @@ def read_url(
     attempts: int = ATTEMPTS,
     complete: Callable[[bytes], bool] | None = None,
     before_attempt: Callable[[], None] | None = None,
+    before_redirect: Callable[[str], None] | None = None,
 ) -> Download:
     """Download a URL whole, trying up to `attempts` times before giving up.
 
@@ -152,14 +203,16 @@ def read_url(
     before_attempt, when given, runs before every attempt, the first and
     each retry: the state-site fetchers pass their robots.txt wait, so a
     retry after a failure waits out the site's Crawl-delay too, not only
-    the backoff.
+    the backoff. before_redirect, when given, runs with the new address
+    before each redirect is followed (see CheckedRedirects); its
+    RedirectRefused is raised to the caller at once.
     """
     for attempt in range(1, attempts):
         asked = None
         if before_attempt is not None:
             before_attempt()
         try:
-            return read_once(request, timeout, max_bytes, complete)
+            return read_once(request, timeout, max_bytes, complete, before_redirect)
         except urllib.error.HTTPError as error:
             # Checked first: an HTTPError is also a URLError.
             if error.code not in RETRY_STATUSES:
@@ -181,4 +234,4 @@ def read_url(
         time.sleep(delay)
     if before_attempt is not None:
         before_attempt()
-    return read_once(request, timeout, max_bytes, complete)
+    return read_once(request, timeout, max_bytes, complete, before_redirect)
