@@ -18,6 +18,7 @@ from PIL import Image
 from app.deps import get_conn
 from app.main import app
 from ingest import state_photos as sp
+from ingest.fetch import IncompleteBody
 from ingest.state_photos import Candidate
 
 JPEG = b"\xff\xd8\xff" + b"made-up photo"
@@ -842,6 +843,90 @@ def test_a_failed_official_download_keeps_the_photo_they_had(
 
     assert tally["official download failed"] == 1
     assert stored_source(committing_conn)[0][2] == "https://www.ilga.gov/jane.jpg"
+
+
+# When Wikimedia can't be read
+
+
+class FakeAnswer(io.BytesIO):
+    """What urlopen returns: a body to read, at the address asked for."""
+
+    url = sp.SPARQL_URL
+
+
+def test_json_cut_off_partway_is_not_json():
+    whole = b'{"results": {"bindings": []}}'
+
+    assert sp.is_json(whole)
+    assert not sp.is_json(whole[:-3])
+    assert not sp.is_json(b"")
+
+
+def test_a_wikimedia_answer_cut_off_partway_is_asked_for_again(monkeypatch):
+    # 2026-12-06 from Render: status 200, then JSON ending mid-row.
+    answers = [FakeAnswer(b'{"results": {"bindings": [{"pers'), FakeAnswer(b"{}")]
+    asked = []
+
+    def urlopen(request, timeout, context=None):
+        asked.append(request.full_url)
+        return answers[len(asked) - 1]
+
+    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("ingest.fetch.backoff_delay", lambda attempt: 0)
+
+    assert sp.fetch_json(sp.SPARQL_URL) == {}
+    assert len(asked) == 2
+
+
+def cut_off():
+    raise IncompleteBody("https://query.wikidata.org/sparql sent an incomplete answer")
+
+
+@pytest.mark.parametrize("failing", ["query_wikidata", "commons_files"])
+def test_wikimedia_failing_keeps_every_commons_photo(
+    committing_conn, illinois_rep, wikimedia, monkeypatch, failing
+):
+    sp.load(committing_conn)
+    before = stored(committing_conn)
+    monkeypatch.setattr(sp, failing, lambda *args: cut_off())
+
+    with pytest.raises(sp.WikimediaUnreadable):
+        sp.load(committing_conn)
+
+    assert stored(committing_conn) == before
+
+
+@pytest.mark.parametrize(
+    ("failing", "source"),
+    [("query_wikidata", "Wikidata"), ("commons_files", "Commons")],
+)
+def test_wikimedia_failing_still_stores_official_photos_and_fails_the_run(
+    committing_conn, illinois_rep, wikimedia, state_site, monkeypatch, failing, source
+):
+    monkeypatch.setattr(sp, failing, lambda *args: cut_off())
+
+    with pytest.raises(sp.WikimediaUnreadable):
+        sp.load(committing_conn)
+
+    assert [row[0] for row in stored_source(committing_conn)] == ["state"]
+    run = last_run(committing_conn)
+    assert (run["status"], run["rows_loaded"]) == ("failed", 1)
+    assert run["error"] == (
+        f"WikimediaUnreadable: {source} could not be read (IncompleteBody); "
+        "official photos kept: 1; Commons photos left as they were"
+    )
+
+
+def test_a_mistake_of_our_own_is_not_blamed_on_wikimedia(
+    committing_conn, illinois_rep, wikimedia, monkeypatch
+):
+    def broken(bindings):
+        raise KeyError("personLabel")
+
+    monkeypatch.setattr(sp, "candidates_from", broken)
+
+    with pytest.raises(KeyError):
+        sp.load(committing_conn)
 
 
 @pytest.fixture
