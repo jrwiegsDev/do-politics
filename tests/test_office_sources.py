@@ -830,7 +830,7 @@ def test_a_retry_after_a_failed_download_waits_the_whole_delay_too(monkeypatch, 
     # fetch_page checks redirects, so read_url opens through checked_opener.
     monkeypatch.setattr(
         "ingest.fetch.checked_opener",
-        lambda before_redirect: SimpleNamespace(open=urlopen),
+        lambda before_redirect, context=None: SimpleNamespace(open=urlopen),
     )
     monkeypatch.setattr("ingest.fetch.backoff_delay", lambda attempt: 0)
 
