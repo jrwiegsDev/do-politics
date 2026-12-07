@@ -753,7 +753,9 @@ def state_site(committing_conn, illinois_rep, monkeypatch):
     answer = {"body": picture(300, 360)}
     downloads = []
 
-    def fake_read_url(request, timeout, max_bytes):
+    def fake_read_url(request, timeout, max_bytes, before_attempt=None):
+        if before_attempt is not None:
+            before_attempt()
         downloads.append(request.full_url)
         OpenRobots.events.append(("download", request.full_url))
         if isinstance(answer["body"], Exception):
@@ -854,7 +856,9 @@ def test_official_photos_are_fetched_one_site_at_a_time_in_turn(monkeypatch):
         def wait(self, url):
             asked.append(url)
 
-    def times_out(request, timeout, max_bytes):
+    def times_out(request, timeout, max_bytes, before_attempt=None):
+        if before_attempt is not None:
+            before_attempt()
         raise TimeoutError("timed out")
 
     monkeypatch.setattr(sp, "Robots", Recording)

@@ -137,6 +137,7 @@ def read_url(
     max_bytes: int | None = None,
     attempts: int = ATTEMPTS,
     complete: Callable[[bytes], bool] | None = None,
+    before_attempt: Callable[[], None] | None = None,
 ) -> Download:
     """Download a URL whole, trying up to `attempts` times before giving up.
 
@@ -148,9 +149,15 @@ def read_url(
     complete, when given, says whether a body is whole (a JSON loader
     passes "does it parse?"); one it rejects is tried again like a body
     cut short. A Retry-After header lengthens the wait, never shortens it.
+    before_attempt, when given, runs before every attempt, the first and
+    each retry: the state-site fetchers pass their robots.txt wait, so a
+    retry after a failure waits out the site's Crawl-delay too, not only
+    the backoff.
     """
     for attempt in range(1, attempts):
         asked = None
+        if before_attempt is not None:
+            before_attempt()
         try:
             return read_once(request, timeout, max_bytes, complete)
         except urllib.error.HTTPError as error:
@@ -172,4 +179,6 @@ def read_url(
             attempts,
         )
         time.sleep(delay)
+    if before_attempt is not None:
+        before_attempt()
     return read_once(request, timeout, max_bytes, complete)

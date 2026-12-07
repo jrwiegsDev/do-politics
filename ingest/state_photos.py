@@ -53,6 +53,7 @@ import urllib.request
 import warnings
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from functools import partial
 from itertools import batched
 from time import sleep
 
@@ -578,9 +579,13 @@ def load_officials(
             tally["official unchanged"] += 1
             continue
         request = urllib.request.Request(found.url, headers={"User-Agent": USER_AGENT})
-        robots.wait(found.url)
         try:
-            body = read_url(request, TIMEOUT_SECONDS, OFFICIAL_MAX_BYTES).body
+            body = read_url(
+                request,
+                TIMEOUT_SECONDS,
+                OFFICIAL_MAX_BYTES,
+                before_attempt=partial(robots.wait, found.url),
+            ).body
         except Exception as exc:  # noqa: BLE001
             tally["official download failed"] += 1
             print(f"  {found.matched_on}: {exc}")

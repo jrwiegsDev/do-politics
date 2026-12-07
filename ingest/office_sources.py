@@ -21,7 +21,8 @@ For each page:
   organization one of whose hosts is closed.
 - Requests to one site are spaced as its robots.txt asks (Crawl-delay, or
   Request-rate), counted from the robots.txt request itself, and never
-  closer than PAUSE_SECONDS. Pages are taken one site at a time in turn,
+  closer than PAUSE_SECONDS, before every try, a retry after a failure
+  included. Pages are taken one site at a time in turn,
   so a site asking for 120 seconds waits while other sites are asked. A
   site asking for more than MAX_CRAWL_DELAY_SECONDS is not fetched (status
   'robots', with the delay it asks for).
@@ -51,6 +52,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from functools import partial
 from itertools import zip_longest
 from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
@@ -614,9 +616,14 @@ def fetch_page(url: str, robots: Robots) -> dict:
                 "error": f"robots.txt could not be read ({reason})",
             }
         return row | {"status": "robots", "error": robots.refused(url)}
-    robots.wait(url)
     try:
-        download = read_url(request(url), TIMEOUT_SECONDS, MAX_BYTES, ATTEMPTS)
+        download = read_url(
+            request(url),
+            TIMEOUT_SECONDS,
+            MAX_BYTES,
+            ATTEMPTS,
+            before_attempt=partial(robots.wait, url),
+        )
     except urllib.error.HTTPError as error:
         return row | {"status": "failed", "error": f"HTTP {error.code}"}
     except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as error:
