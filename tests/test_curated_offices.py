@@ -522,6 +522,89 @@ def test_district_parts_are_replaced_on_each_load(committing_conn):
     assert rows(committing_conn, "SELECT count(*) FROM state_district_parts") == [(0,)]
 
 
+# The court's map is redrawn on 2027-12-01; the older file stays beside the new.
+DISTRICT_MAPS = """\
+district_maps:
+  supreme-court:
+    - url: https://example.gov/court-2021.zip
+      format: shapefile-zip
+      code_field: DISTRICT
+      names:
+        "1": First Judicial District
+      source:
+        url: https://example.gov/maps
+        quote: The Supreme Court districts are shown on map SUP21.
+        read_on: 2026-12-08
+    - url: https://example.gov/court-2027.zip
+      format: shapefile-zip
+      layer: SUP27
+      code_field: DIST_NUM
+      takes_effect_on: 2027-12-01
+      source:
+        url: https://example.gov/maps-2027
+        quote: The new districts take effect December 1, 2027.
+        read_on: 2026-12-08
+"""
+
+
+def with_district_maps() -> bytes:
+    """Return the made-up Illinois file with a court drawn from map files."""
+    file = illinois(offices=(COURT,), holders=(JUSTICE_HOLDER,))
+    return (file + DISTRICT_MAPS).encode()
+
+
+def test_a_states_district_maps_are_saved_for_the_map_loader(committing_conn):
+    failed = curated_offices.load(
+        committing_conn, {"il.yaml": with_district_maps()}, SHA
+    )
+
+    assert not failed
+    maps = rows(
+        committing_conn,
+        """
+        SELECT state_fips, chamber, takes_effect_on::text, url, format, layer,
+               code_field, names, source_urls, source
+        FROM state_district_maps ORDER BY takes_effect_on
+        """,
+    )
+    # A file with no start day takes the first day DoPolitics has maps for.
+    assert maps == [
+        (
+            "17",
+            "supreme-court",
+            "2025-01-01",
+            "https://example.gov/court-2021.zip",
+            "shapefile-zip",
+            None,
+            "DISTRICT",
+            {"1": "First Judicial District"},
+            ["https://example.gov/maps"],
+            SHA,
+        ),
+        (
+            "17",
+            "supreme-court",
+            "2027-12-01",
+            "https://example.gov/court-2027.zip",
+            "shapefile-zip",
+            "SUP27",
+            "DIST_NUM",
+            {},
+            ["https://example.gov/maps-2027"],
+            SHA,
+        ),
+    ]
+
+
+def test_district_maps_are_replaced_on_each_load(committing_conn):
+    curated_offices.load(committing_conn, {"il.yaml": with_district_maps()}, SHA)
+    without = illinois(offices=(COURT,), holders=(JUSTICE_HOLDER,))
+
+    curated_offices.load(committing_conn, {"il.yaml": without.encode()}, SHA)
+
+    assert rows(committing_conn, "SELECT count(*) FROM state_district_maps") == [(0,)]
+
+
 def test_a_district_part_holds_counties_or_house_districts_never_both(conn):
     # The table refuses a row the rules would never pass, as a second guard.
     with pytest.raises(psycopg.errors.CheckViolation):

@@ -394,12 +394,12 @@ Loading again updates the same rows in place.
 
 ### Loading state court and commission maps in production
 
-Louisiana's and Nebraska's Public Service Commission and Supreme Court maps come from the states' own shapefiles (README, "State court and commission maps"). Load them once, and again only when a state redraws one:
+Maps that split counties come from the states' own shapefiles, listed in state-officeholders (README, "State court and commission maps"). The nightly `load-state-officials` job loads them after the offices, downloading a map only when its listed files change, so nothing needs doing by hand. To load one again anyway (a state replaced a file at the same address, say), after the offices job has stored the current list:
 
 1. `render ssh dopolitics --ephemeral`
 2. `cd /opt/render/project/src`
 3. `uv sync --frozen --no-dev`
-4. `python -m ingest.state_maps` (four small downloads; one line per map, such as "LA/supreme-court: 7 districts loaded (...)"; a failed map keeps the rows it had while the rest load)
+4. `python -m ingest.state_maps --force --map LA/supreme-court` (one small download; prints "LA/supreme-court: 7 districts loaded"; a failed map keeps the rows it had). Without `--force`, a map already stored prints "unchanged, 0 renamed".
 5. `exit`
 
 ### Loading state officials' photos in production
