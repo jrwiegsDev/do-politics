@@ -1,8 +1,9 @@
 """Take the screenshot used in the README and on the portfolio card.
 
-Opens the site in a real Chromium, looks up the Illinois State Capitol,
-opens the representative's tile and saves the whole page as a PNG, from
-the title to the footer's links.
+Opens the site in a real Chromium, looks up the Illinois State Capitol
+(its members of Congress and state officials), opens Senator Tammy
+Duckworth's tile and saves the whole page as a PNG, from the title to the
+footer's links.
 
 Run it while the dev server is up, or point it at the live site:
     uv run python scripts/screenshot.py
@@ -36,10 +37,12 @@ def main() -> None:
         page.get_by_label("ZIP code").fill("62701")
         page.get_by_role("button", name="Find my officials").click()
 
-        # The representative is listed last. Picking by position, not by
-        # name, keeps the script working when the seat changes hands.
-        officials = page.locator("#officials-tile")
-        officials.get_by_role("button").last.click()
+        # Joe's pick for the picture (2026-12-08): Senator Tammy Duckworth,
+        # chosen by name in Congress, the tile's first list (state officials
+        # follow it). If she ever leaves the Senate, this step fails rather
+        # than quietly picturing someone else.
+        congress = page.locator("#officials-tile ul").first
+        congress.get_by_role("button", name="Tammy Duckworth").click()
 
         member = page.locator("#member-tile")
         expect(member.get_by_role("heading", name="Votes")).to_be_visible()

@@ -4,11 +4,11 @@
 
 People say "I don't do politics." Politics does all of us.
 
-DoPolitics takes a street address and returns every federal official who represents it: two U.S. senators and one U.S. representative. For each official it shows recent votes, each with the official summary of the bill it concerns, and every way to contact them. There's no signup, no account and no donation ask.
+DoPolitics takes a street address and returns everyone elected to hold power over it: two U.S. senators and one U.S. representative, with their votes and the bills behind them, and the state's officials, from the legislature and the governor to the courts, utility commissions and elected boards most people never hear about, with what each office does and when voters get a say. There's no signup, no account and no donation ask.
 
-**Status:** live at **[dopolitics.org](https://dopolitics.org)** since November 15, 2026. Enter a street address and see your two senators and your representative, how often each one shows up to vote and what they're paid, their recent roll call votes, and the bill behind each vote with its official summary. It runs on Render: a FastAPI web service, a managed Postgres database with PostGIS, and seven cron jobs that pull new votes, bills, members and state offices on a schedule.
+**Status:** live at **[dopolitics.org](https://dopolitics.org)** since November 15, 2026; state officials for all 50 states (v1.5) since December 2026. Enter a street address and see your two senators and your representative, how often each one shows up to vote and what they're paid, their recent roll call votes, and the bill behind each vote with its official summary; then your state legislators, statewide officials, courts, commissions and boards, each with an office tile on what the job does and when you vote on it. It runs on Render: a FastAPI web service, a managed Postgres database with PostGIS, and seven cron jobs that pull new votes, bills, members and state offices on a schedule.
 
-![DoPolitics showing Bill Search, the officials for the Illinois State Capitol, and the representative's attendance, pay and recent votes](docs/screenshot.png)
+![DoPolitics showing the Illinois State Capitol's members of Congress and state legislators, Senator Tammy Duckworth's attendance, pay and recent votes, and Bill Search](docs/screenshot.png)
 
 **Stance:** This is a project to illustrate how politics affects all of us, and that conservative representation often creates or exacerbates problems rather than solving them. It may be labeled a progressive project, but the reality is that the GOP has controlled all three branches of government from January 20, 2025 until the 2026 midterms, and no one's life has gotten better. Its data comes from official government sources, and every summary links to the record it summarizes.
 
@@ -24,14 +24,25 @@ DoPolitics takes a street address and returns every federal official who represe
 2. **Ingestion, not proxying.** Officials, contact info and votes come from government sources on a schedule. Each source has an adapter that fetches, normalizes and upserts the data, keyed on stable IDs so re-runs are safe, and every run is logged. User requests are answered from our own database. The geocoder is the only live call.
 3. **Districts change.** Districts are modeled with effective dates, so a mid-decade redistricting doesn't quietly serve the wrong representative.
 
-## v1 scope
+## What it covers (v1.5)
 
-- Federal only: U.S. Senate and U.S. House
+- Congress: U.S. Senate and U.S. House
 - Contact: DC office phone and address, official website, and contact form where the office has one
 - Attendance and pay for the current and previous year
 - Recent roll call votes, each with the bill it concerns, how the parties voted, how the bill moved (including passage by voice vote), the official summary, and a plain-language summary once one has been reviewed
 - Bill Search: any bill of the 119th Congress onward, by its number, words in its titles or official summary (or the start of a word) and its topic, with no address needed; laws come first, then bills that got a roll call
-- State officials (v1.5, in progress): the officials tile also lists the address's state senator and representative and the officials elected statewide, for each state whose offices are loaded (Illinois and Texas so far); other states say their officials are being added
+- State officials in all 50 states: the address's state legislators, every official elected statewide, and the courts, commissions and boards elected statewide or by district, from Open States and [state-officeholders](https://github.com/jrwiegsDev/state-officeholders); each opens an office tile with when you get a say, what the office does in that state and how it reaches you (drafted from the office's official sources and labeled until reviewed), and official ways to act
+- Photos: members of Congress from public-domain sources; state officials from official sites whose terms allow it, or freely licensed Wikimedia Commons photos with credit
+
+## What's next
+
+DoPolitics is live and growing. Known issues and planned work are tracked as GitHub issues:
+
+- [Known issues](https://github.com/jrwiegsDev/do-politics/issues?q=is%3Aopen+label%3Aknown-issue): things you may notice today, and why
+- [Planned for v2.0](https://github.com/jrwiegsDev/do-politics/milestone/1): work on the way, starting with a public usage and site-health page
+- Data questions about state offices: [state-officeholders issues](https://github.com/jrwiegsDev/state-officeholders/issues)
+
+Found something wrong? [Open an issue](https://github.com/jrwiegsDev/do-politics/issues/new).
 
 ## Privacy
 
@@ -131,7 +142,7 @@ The database listens on `127.0.0.1:5433` by default, so it doesn't collide with 
 
 The image is built from `db/Dockerfile`: the official `postgres:18` image plus the PostGIS packages. The official `postgis/postgis` image has no arm64 build, so building our own keeps it native on Apple silicon.
 
-To refresh the screenshot at the top of this README, run `uv run python scripts/screenshot.py` while the dev server is up (or add `https://dopolitics.org` to shoot the live site). It drives a real Chromium through a lookup for the Illinois State Capitol and saves the whole page, title to footer, as `docs/screenshot.png`.
+To refresh the screenshot at the top of this README, run `uv run python scripts/screenshot.py` while the dev server is up (or add `https://dopolitics.org` to shoot the live site). It drives a real Chromium through a lookup for the Illinois State Capitol, opens Senator Tammy Duckworth's tile and saves the whole page, title to footer, as `docs/screenshot.png`.
 
 To stop the database, run `docker compose down`. Data is kept in a named volume. To delete the data as well, run `docker compose down -v`.
 
