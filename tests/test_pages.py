@@ -432,7 +432,7 @@ def test_a_holder_of_a_nonpartisan_office_is_shown_as_nonpartisan(
     assert "Justice of the Supreme Court (Nonpartisan)" in text
 
 
-def test_a_partisan_office_holder_with_no_party_shows_no_party(
+def test_a_partisan_office_holder_with_no_party_says_party_not_listed(
     client, conn, monkeypatch
 ):
     # A curated holder whose official page names no party: not "Nonpartisan".
@@ -442,7 +442,7 @@ def test_a_partisan_office_holder_with_no_party_shows_no_party(
 
     text = client.post("/tiles/officials", data=ADDRESS).text
 
-    assert '<div class="official-role">Governor</div>' in text
+    assert '<div class="official-role">Governor (Party not listed)</div>' in text
     assert "Nonpartisan" not in text
 
 
@@ -2148,13 +2148,15 @@ def test_office_tile_says_a_nonpartisan_seat_is_filled_without_parties(client, c
     assert "This term ends" not in tile
 
 
-def test_office_tile_shows_no_party_for_a_partisan_holder_with_none(client, conn):
+def test_office_tile_says_party_not_listed_for_a_partisan_holder_with_none(
+    client, conn
+):
     governor = add_state_office(conn, "governor", "Governor")
     person_id = add_state_official(conn, governor, "Harper Governor", party=None)
 
     tile = office_tile(client, person_id)
 
-    assert '<p class="official-role">Governor</p>' in tile
+    assert '<p class="official-role">Governor (Party not listed)</p>' in tile
     assert "Nonpartisan" not in tile
 
 
