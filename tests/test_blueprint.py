@@ -23,15 +23,18 @@ def test_every_module_a_service_starts_exists():
     assert [m for m in modules if importlib.util.find_spec(m) is None] == []
 
 
-def test_the_state_job_loads_offices_then_builds_maps_then_places_legislators():
-    # The maps are built from the lists the first step stores, and the
-    # job fails if any of the three steps did.
+def test_the_state_job_loads_offices_then_maps_then_places_legislators():
+    # The maps are built and downloaded from the lists the first step
+    # stores, and the job fails if any of the four steps did.
     command = start_command("load-state-officials")
 
     steps = re.findall(r"python -m ([\w.]+)", command)
     assert steps == [
         "ingest.curated_offices",
         "ingest.built_districts",
+        "ingest.state_maps",
         "ingest.openstates_people",
     ]
-    assert command.endswith("&& test $curated -eq 0 && test $built -eq 0")
+    assert command.endswith(
+        "&& test $curated -eq 0 && test $built -eq 0 && test $maps -eq 0"
+    )

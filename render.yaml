@@ -200,9 +200,11 @@ projects:
           # Each state's elected offices from the state-officeholders
           # repository, then the maps of courts and commissions elected by
           # districts of counties (built from that repository's county
-          # lists), then the legislators and statewide officials Open States
-          # lists for them. Each step runs even if an earlier one failed for
-          # a state, and the job fails if any step did.
+          # lists), then the maps states publish as their own files (listed
+          # in that repository; downloaded only when a listed file changes),
+          # then the legislators and statewide officials Open States lists
+          # for them. Each step runs even if an earlier one failed for a
+          # state, and the job fails if any step did.
           - type: cron
             name: load-state-officials
             runtime: python
@@ -211,7 +213,7 @@ projects:
             autoDeployTrigger: checksPass
             schedule: "30 7 * * *"
             buildCommand: uv sync --frozen --no-dev
-            startCommand: uv run --no-sync python -m ingest.curated_offices; curated=$?; uv run --no-sync python -m ingest.built_districts; built=$?; uv run --no-sync python -m ingest.openstates_people && test $curated -eq 0 && test $built -eq 0
+            startCommand: uv run --no-sync python -m ingest.curated_offices; curated=$?; uv run --no-sync python -m ingest.built_districts; built=$?; uv run --no-sync python -m ingest.state_maps; maps=$?; uv run --no-sync python -m ingest.openstates_people && test $curated -eq 0 && test $built -eq 0 && test $maps -eq 0
             envVars:
               - key: DATABASE_URL
                 fromDatabase:

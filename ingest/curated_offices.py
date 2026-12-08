@@ -231,6 +231,19 @@ VALUES
      %(source)s);
 """
 
+DELETE_DISTRICT_MAPS_SQL = """
+DELETE FROM state_district_maps
+WHERE state_fips = %(state_fips)s;
+"""
+
+INSERT_DISTRICT_MAP_SQL = """
+INSERT INTO state_district_maps
+    (state_fips, chamber, takes_effect_on, url, format, layer, code_field, names,
+     source_urls, source)
+VALUES
+    (%(state_fips)s, %(chamber)s, %(takes_effect_on)s, %(url)s, %(format)s,
+     %(layer)s, %(code_field)s, %(names)s, %(source_urls)s, %(source)s);
+"""
 
 DELETE_OVERRIDES_SQL = """
 DELETE FROM state_openstates_overrides AS override
@@ -530,6 +543,27 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                     "source": sha,
                 }
                 cur.execute(INSERT_DISTRICT_PART_SQL, district_part)
+                written += 1
+
+        # ingest/state_maps.py downloads each file and draws the districts
+        # from it. As with district parts, a map with no start day is dated
+        # from the first day DoPolitics has maps for.
+        cur.execute(DELETE_DISTRICT_MAPS_SQL, {"state_fips": state_fips})
+        for chamber, entries in state_file.district_maps.items():
+            for entry in entries:
+                district_map = {
+                    "state_fips": state_fips,
+                    "chamber": chamber,
+                    "takes_effect_on": entry.takes_effect_on or FIRST_DATE,
+                    "url": entry.url,
+                    "format": entry.format.value,
+                    "layer": entry.layer,
+                    "code_field": entry.code_field,
+                    "names": Jsonb(entry.names),
+                    "source_urls": [entry.source.url],
+                    "source": sha,
+                }
+                cur.execute(INSERT_DISTRICT_MAP_SQL, district_map)
                 written += 1
 
         # ingest/openstates_people.py applies these over Open States, and the
