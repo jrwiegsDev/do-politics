@@ -2033,6 +2033,34 @@ def test_a_body_elected_by_district_names_the_readers_district(
     assert "Pat Justice" not in html
 
 
+def test_the_legislature_line_names_only_legislative_districts(
+    client, conn, monkeypatch
+):
+    # A court district over the same point belongs to the court, not to the
+    # line under "Your state legislature".
+    conn.execute(
+        """
+        INSERT INTO districts
+            (level, chamber, state_fips, code, geoid, name, effective_from, source,
+             boundary)
+        SELECT 'state', 'supreme-court', '17', '4', '17-supreme-court-4',
+               'District 4', effective_from, 'state-officeholders@test', boundary
+        FROM districts
+        WHERE level = 'state' AND chamber = 'upper' AND code = '048'
+        """
+    )
+    add_illinois_state_officials(conn)
+    geocode_to(monkeypatch, CAPITOL)
+
+    html = " ".join(client.post("/tiles/officials", data=ADDRESS).text.split())
+
+    assert (
+        '<p class="state-districts">State Senate District 48 · State House District 96</p>'
+        in html
+    )
+    assert "· District 4<" not in html
+
+
 # The office tile: a state official's tile, opened from the officials tile.
 
 
