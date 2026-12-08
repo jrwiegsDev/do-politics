@@ -35,7 +35,8 @@ SELECT office.category, office.title, office.ballot, holder.person_id, holder.na
        office.district_chamber,
        CASE WHEN photo.person_id IS NOT NULL
             THEN '/photos/state/' || holder.person_id END AS photo_path,
-       coalesce(photo.no_alterations, false) AS photo_whole
+       coalesce(photo.no_alterations, false) AS photo_whole,
+       false AS vacant
 FROM state_offices AS office
 JOIN state_officials AS holder ON holder.office_id = office.id
 LEFT JOIN state_photos AS photo ON photo.person_id = holder.person_id
@@ -81,6 +82,29 @@ ORDER BY
     office.title,
     holder.seat_label NULLS FIRST,
     holder.name;
+"""
+
+# A legislature seat state-officeholders shows is vacant (an override, where
+# Open States still lists someone who left), found like a legislator: one of
+# its codes is the point's district in its chamber. It has the same columns
+# as a holder, with nobody in them.
+FIND_VACANT_SEATS_SQL = """
+SELECT office.category, office.title, office.ballot, NULL::uuid AS person_id,
+       NULL::text AS name, NULL::text AS party, seat.seat_label,
+       office.id AS office_id, office.slug, office.district_chamber,
+       NULL::text AS photo_path, false AS photo_whole, true AS vacant
+FROM state_openstates_overrides AS seat
+JOIN state_offices AS office ON office.id = seat.office_id
+WHERE office.state_fips = %(state_fips)s
+  AND seat.kind = 'vacant'
+  AND seat.applies @> %(on_date)s::date
+  AND EXISTS (
+      SELECT 1
+      FROM unnest(%(chambers)s::text[], %(codes)s::text[])
+          AS district (chamber, code)
+      WHERE district.chamber = office.district_chamber
+        AND district.code = ANY (seat.district_codes)
+  );
 """
 
 # One holder serving today, with their office's facts. A person can hold
@@ -154,6 +178,10 @@ ORDER BY position;
 """
 
 
+# State senate before state house, as FIND_STATE_OFFICIALS_SQL orders them.
+CHAMBER_ORDER = {"upper": 1, "lower": 2}
+
+
 def find_state_officials(
     conn: psycopg.Connection,
     state_fips: str,
@@ -164,7 +192,8 @@ def find_state_officials(
 
     None means this state's offices are not loaded yet. Otherwise a dict of
     "legislature" and "statewide" lists, each holder a dict of category,
-    title, ballot, person_id, name, party and seat_label, and
+    title, ballot, person_id, name, party, seat_label and vacant (a
+    legislature seat shown as vacant has no person, name or party), and
     "courts_and_commissions": each commission or court, as a dict of its
     name, category, holders and district, commissions first. district is the
     name of the point's district on the body's map, for a body elected by
@@ -181,6 +210,13 @@ def find_state_officials(
         if not (loaded and loaded["loaded"]):
             return None
         rows = cur.execute(FIND_STATE_OFFICIALS_SQL, params).fetchall()
+        vacant = cur.execute(FIND_VACANT_SEATS_SQL, params).fetchall()
+
+    # A vacant seat goes after the holders of its chamber; sorted() keeps
+    # the query's order within each chamber.
+    rows = sorted(
+        rows + vacant, key=lambda row: CHAMBER_ORDER.get(row["district_chamber"], 3)
+    )
 
     # A point is in one district per court or commission map.
     district_names = {

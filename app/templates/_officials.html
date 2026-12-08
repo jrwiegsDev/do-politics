@@ -62,7 +62,18 @@
     <p class="state-districts">{{ state_districts | map(attribute="name") | join(" · ") }}</p>
     <ul>
       {% for holder in state_officials.legislature %}
+      {% if holder.vacant %}
+      {# A seat state-officeholders shows is vacant, where Open States still
+         lists someone who left. #}
+      <li class="official">
+        <div>
+          <div class="vacant">This seat is vacant.</div>
+          <div class="official-role">{{ holder.title }}{% if holder.seat_label %}, {{ holder.seat_label }}{% endif %}</div>
+        </div>
+      </li>
+      {% else %}
       {{ state_official(holder) }}
+      {% endif %}
       {% endfor %}
     </ul>
     {% endif %}

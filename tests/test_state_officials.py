@@ -71,6 +71,7 @@ def test_the_legislators_for_the_points_districts_are_found(conn):
         "seat_label": None,
         "photo_path": None,  # no photo stored for this made-up senator
         "photo_whole": False,
+        "vacant": False,
     }
 
 
@@ -216,6 +217,7 @@ def test_a_court_elected_statewide_is_one_body_with_its_justices(conn):
         "seat_label",
         "photo_path",
         "photo_whole",
+        "vacant",
     }
 
 
@@ -279,6 +281,7 @@ def test_a_court_elected_by_district_shows_the_points_district_once_mapped(conn)
         "seat_label",
         "photo_path",
         "photo_whole",
+        "vacant",
     }
 
 
@@ -658,3 +661,73 @@ def test_another_persons_contact_is_never_used(conn):
     assert found is not None
     assert found["email"] == "h@x.gov"
     assert found["contact_sources"] == []
+
+
+# Vacant seats: state-officeholders shows a seat vacant where Open States lags
+
+
+def add_vacant_seat(conn, office_id, codes, applies="[2026-12-01,)", seat_label=None):
+    """Store a vacant override for a seat, as ingest/curated_offices.py does."""
+    conn.execute(
+        """
+        INSERT INTO state_openstates_overrides
+            (office_id, district, district_codes, seat_label, kind, applies,
+             source_urls, source)
+        VALUES (%s, %s, %s, %s, 'vacant', %s, '{https://example.gov/roster}', 'x')
+        """,
+        (office_id, codes[0].lstrip("0"), codes, seat_label, applies),
+    )
+
+
+def test_a_vacant_seat_in_the_points_district_is_shown_after_its_chamber(conn):
+    house = legislature_office(conn, "lower")
+    senate = legislature_office(conn, "upper")
+    add_state_official(conn, house, "Gale Rep", district_codes=["096"])
+    add_vacant_seat(conn, senate, ["048"])
+
+    found = find_state_officials(conn, "17", CAPITOL_DISTRICTS, date(2026, 12, 7))
+
+    assert found is not None
+    assert [
+        (row["title"], row["name"], row["vacant"]) for row in found["legislature"]
+    ] == [
+        ("State Senator", None, True),
+        ("State Representative", "Gale Rep", False),
+    ]
+    assert found["legislature"][0] == {
+        "category": "legislature",
+        "title": "State Senator",
+        "ballot": "party-nominated",
+        "person_id": None,
+        "name": None,
+        "party": None,
+        "seat_label": None,
+        "photo_path": None,
+        "photo_whole": False,
+        "vacant": True,
+    }
+
+
+def test_a_vacant_seat_in_another_district_is_left_out(conn):
+    senate = legislature_office(conn, "upper")
+    add_vacant_seat(conn, senate, ["049"])
+
+    found = find_state_officials(conn, "17", CAPITOL_DISTRICTS, date(2026, 12, 7))
+
+    assert found is not None
+    assert found["legislature"] == []
+
+
+def test_a_vacant_seat_shows_only_on_the_days_it_applies(conn):
+    senate = legislature_office(conn, "upper")
+    add_vacant_seat(conn, senate, ["048"], applies="[2026-12-07,2027-01-13)")
+
+    def vacant_on(day):
+        found = find_state_officials(conn, "17", CAPITOL_DISTRICTS, day)
+        assert found is not None
+        return [row["vacant"] for row in found["legislature"]]
+
+    assert vacant_on(date(2026, 12, 6)) == []
+    assert vacant_on(date(2026, 12, 7)) == [True]
+    assert vacant_on(date(2027, 1, 12)) == [True]
+    assert vacant_on(date(2027, 1, 13)) == []
