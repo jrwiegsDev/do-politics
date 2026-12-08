@@ -333,6 +333,35 @@ def test_officials_tile_says_when_the_house_seat_is_vacant(client, conn, monkeyp
     assert "This House seat is currently vacant." in response.text
 
 
+def test_officials_tile_says_when_a_state_seat_is_vacant(client, conn, monkeypatch):
+    # state-officeholders shows the Capitol's senate seat vacant where Open
+    # States still lists someone who left.
+    add(conn, seated(SENATOR_A), seated(SENATOR_B), seated(REP_13))
+    senate = add_state_office(
+        conn, "state-senate", "State Senator", "legislature", "upper"
+    )
+    conn.execute(
+        """
+        INSERT INTO state_openstates_overrides
+            (office_id, district, district_codes, kind, applies, source_urls, source)
+        VALUES (%s, '48', '{048}', 'vacant', '[2026-01-01,)',
+                '{https://example.gov/roster}', 'x')
+        """,
+        (senate,),
+    )
+    geocode_to(monkeypatch, CAPITOL)
+
+    response = client.post("/tiles/officials", data=ADDRESS)
+
+    assert response.status_code == 200
+    legislature = response.text.split("Your state legislature", 1)[1]
+    assert re.search(
+        r'<div class="vacant">This seat is vacant\.</div>\s*'
+        r'<div class="official-role">State Senator</div>',
+        legislature,
+    )
+
+
 def test_officials_tile_lists_the_state_legislature_then_statewide_officials(
     client, conn, monkeypatch
 ):

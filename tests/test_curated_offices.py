@@ -9,6 +9,7 @@ import io
 import sys
 import tarfile
 from contextlib import nullcontext
+from datetime import date
 from pathlib import Path
 
 import psycopg
@@ -324,6 +325,123 @@ district_parts:
       sources:
         - https://example.gov/psc-districts
 """
+
+
+NEW_REP_ID = "3d813cbb-47fb-32ba-91df-831e1593ac29"
+OVERRIDES = """\
+openstates_overrides:
+  - office: state-house
+    district: "7"
+    kind: holder
+    since: 2026-12-07
+    person:
+      id: 3d813cbb-47fb-32ba-91df-831e1593ac29
+      name: Nia Newrep
+      party: Democratic
+      contacts:
+        phone: 217-555-0107
+        office_address: Capitol, Springfield
+    sources:
+      - url: https://example.gov/roster
+        quote: "District 7: Nia Newrep"
+        read_on: 2026-12-07
+      - url: https://example.gov/roster
+        quote: "Sworn in December 7"
+        read_on: 2026-12-07
+      - url: https://example.gov/journal
+        quote: "Nia Newrep took the oath"
+        read_on: 2026-12-07
+  - office: state-house
+    district: 10A
+    kind: vacant
+    since: 2026-12-07
+    until: 2027-02-01
+    sources:
+      - url: https://example.gov/roster
+        quote: "District 10A: Vacant"
+        read_on: 2026-12-07
+"""
+
+
+def overrides(conn):
+    return rows(
+        conn,
+        """
+        SELECT o.slug, v.district, v.district_codes, v.seat_label, v.kind,
+               lower(v.applies), upper(v.applies), v.person_id::text, v.name,
+               v.party, v.phone, v.office_address, v.email, v.website,
+               v.contact_form, v.source_urls, v.source
+        FROM state_openstates_overrides AS v
+        JOIN state_offices AS o ON o.id = v.office_id
+        ORDER BY v.district
+        """,
+    )
+
+
+def test_a_states_openstates_overrides_are_stored_with_their_seats(committing_conn):
+    with_overrides = (
+        illinois(offices=(GOVERNOR, HOUSE), holders=()) + DISTRICT_NAMES + OVERRIDES
+    )
+
+    failed = curated_offices.load(
+        committing_conn, {"il.yaml": with_overrides.encode()}, SHA
+    )
+
+    assert failed == []
+    assert overrides(committing_conn) == [
+        # A listed district name gives its codes and seat; a vacant seat
+        # names nobody, and until is the first day it no longer applies.
+        ("state-house", "10A", ["010"], "Seat A", "vacant", date(2026, 12, 7),
+         date(2027, 2, 1), None, None, None, None, None, None, None, None,
+         ["https://example.gov/roster"], SHA),
+        # A district Open States writes as a number is padded to the map's
+        # code; a page quoted twice is cited once.
+        ("state-house", "7", ["007"], None, "holder", date(2026, 12, 7), None,
+         NEW_REP_ID, "Nia Newrep", "Democratic", "217-555-0107",
+         "Capitol, Springfield", None, None, None,
+         ["https://example.gov/roster", "https://example.gov/journal"], SHA),
+    ]  # fmt: skip
+
+
+def test_overrides_are_replaced_on_each_load(committing_conn):
+    with_overrides = (
+        illinois(offices=(GOVERNOR, HOUSE), holders=()) + DISTRICT_NAMES + OVERRIDES
+    )
+    without = illinois(offices=(GOVERNOR, HOUSE), holders=()) + DISTRICT_NAMES
+    curated_offices.load(committing_conn, {"il.yaml": with_overrides.encode()}, SHA)
+    curated_offices.load(committing_conn, {"il.yaml": with_overrides.encode()}, SHA)
+    assert len(overrides(committing_conn)) == 2
+
+    curated_offices.load(committing_conn, {"il.yaml": without.encode()}, SHA)
+
+    assert overrides(committing_conn) == []
+
+
+def test_a_vacant_override_can_name_nobody(conn):
+    # The database keeps a vacant seat empty even if a loader slips.
+    office_id = conn.execute(
+        """
+        INSERT INTO state_offices
+            (state_fips, slug, title, category, seats, district_chamber,
+             seats_by_district, ballot, selection, term_years, holders_from,
+             source_urls, source)
+        VALUES ('17', 'state-house', 'State Representative', 'legislature', 1,
+                'lower', '{}', 'party-nominated', 'contested', 2, 'openstates',
+                '{https://example.gov/house}', 'x')
+        RETURNING id
+        """
+    ).fetchone()[0]
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(
+            """
+            INSERT INTO state_openstates_overrides
+                (office_id, district, district_codes, kind, applies, name,
+                 source_urls, source)
+            VALUES (%s, '7', '{007}', 'vacant', '[2026-12-07,)', 'Somebody',
+                    '{https://example.gov/roster}', 'x')
+            """,
+            (office_id,),
+        )
 
 
 def with_district_parts() -> bytes:

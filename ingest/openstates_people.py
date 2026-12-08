@@ -7,6 +7,12 @@ state-officeholders marks as coming from Open States (holders_from:
 openstates); the offices and district names were loaded just before by
 ingest.curated_offices.
 
+Where Open States lags, state-officeholders lists overrides (stored by
+ingest.curated_offices): each one in force today replaces every Open States
+role in its legislature seat, leaving the seat vacant or giving it to the
+person named. A seated person's row is written here like any other, with
+the official roster as its source.
+
 Each state loads in its own transaction. A district that matches no map
 district, or an Open States office that Open States lists nobody for, fails
 that state: it keeps the rows it had, and the other states still load.
@@ -137,6 +143,30 @@ class Office:
     seats_by_district: dict[str, int]  # by district name as Open States writes it
 
 
+@dataclass(frozen=True)
+class Override:
+    """A seat state-officeholders fixes where Open States lags, in force today.
+
+    Stored by ingest/curated_offices.py. A holder override names the person;
+    a vacant one does not.
+    """
+
+    office_id: int
+    district: str  # as Open States writes it
+    kind: str  # "vacant" or "holder"
+    since: date
+    until: date | None
+    person_id: UUID | None
+    name: str | None
+    party: str | None
+    phone: str | None
+    office_address: str | None
+    email: str | None
+    website: str | None
+    contact_form: str | None
+    source_urls: list[str]
+
+
 STATES_SQL = """
 SELECT DISTINCT state_fips
 FROM state_offices
@@ -159,6 +189,22 @@ SELECT DISTINCT person_id
 FROM state_officials
 WHERE source = 'curated'
   AND terms @> %(on_date)s::date;
+"""
+
+# Overrides in force on the load day. One applies from the first nightly
+# load on or after its first day, and stops at the first load on or after
+# its until.
+OVERRIDES_SQL = """
+SELECT override.office_id, override.district, override.kind,
+       lower(override.applies) AS since, upper(override.applies) AS until,
+       override.person_id, override.name, override.party, override.phone,
+       override.office_address, override.email, override.website,
+       override.contact_form, override.source_urls
+FROM state_openstates_overrides AS override
+JOIN state_offices AS office ON office.id = override.office_id
+WHERE office.state_fips = %(state_fips)s
+  AND override.applies @> %(on_date)s::date
+ORDER BY override.office_id, override.district;
 """
 
 DISTRICT_NAMES_SQL = """
@@ -292,7 +338,11 @@ def party_on(person: Person, day: date, state_fips: str) -> str | None:
     ]
     if not current:
         return None
-    name = current[-1].name
+    return site_party(current[-1].name, state_fips)
+
+
+def site_party(name: str, state_fips: str) -> str:
+    """A party Open States names, in the site's words for that state."""
     return STATE_PARTY_NAMES.get((state_fips, name)) or PARTY_NAMES.get(name, name)
 
 
@@ -318,22 +368,33 @@ def contacts(person: Person) -> dict[str, str | None]:
     }
 
 
+def seat_codes(
+    district: str,
+    chamber: str,
+    names: Mapping[tuple[str, str], tuple[list[str], str | None]],
+) -> tuple[list[str], str | None]:
+    """Return the map district codes and seat label for an Open States district.
+
+    A district listed in state-officeholders' district names takes its codes
+    from there (an empty list: a seat with no district). Any other is a
+    number, padded to the map's three characters ("7" is "007").
+    """
+    return names.get((chamber, district), ([district.zfill(3)], None))
+
+
 def place(
     district: str | None,
     chamber: str,
     names: Mapping[tuple[str, str], tuple[list[str], str | None]],
     map_codes: Mapping[str, set[str]],
 ) -> tuple[list[str], str | None]:
-    """Return the map district codes and seat label for an Open States district.
+    """Return seat_codes() for a district, checked against today's map.
 
-    A district listed in state-officeholders' district names takes its codes
-    from there (an empty list: a seat with no district). Any other is a
-    number, padded to the map's three characters ("7" is "007"). Raises
-    ValueError when a code is not on today's map.
+    Raises ValueError when a code is not on today's map.
     """
     if district is None:
         raise ValueError(f"a {chamber} role with no district")
-    codes, seat = names.get((chamber, district), ([district.zfill(3)], None))
+    codes, seat = seat_codes(district, chamber, names)
     missing = [code for code in codes if code not in map_codes.get(chamber, set())]
     if missing:
         raise ValueError(
@@ -351,11 +412,13 @@ def holder_rows(
     sha: str,
     today: date,
     curated_today: frozenset[UUID] = frozenset(),
-) -> tuple[list[dict], int]:
+    overrides: list[Override] | None = None,
+) -> tuple[list[dict], int, list[str]]:
     """Work out one state's rows, without touching the database.
 
-    Returns the rows and how many current roles had no office here. Raises
-    ValueError listing every problem, so one run shows them all.
+    Returns the rows, how many current roles had no office here, and notes
+    on overrides Open States may have caught up with. Raises ValueError
+    listing every problem, so one run shows them all.
     """
     by_slug = {
         office.slug: office for office in offices if office.category != "legislature"
@@ -424,6 +487,10 @@ def holder_rows(
                 }
             )
 
+    rows, override_problems, notes = apply_overrides(
+        rows, overrides or [], offices, names, map_codes, state_fips
+    )
+    problems += override_problems
     problems += over_seats(rows, offices, curated_today)
     filled = {row["office_slug"] for row in rows}
     for office in offices:
@@ -431,7 +498,105 @@ def holder_rows(
             problems.append(f"{office.slug}: Open States lists nobody in this office")
     if problems:
         raise ValueError("; ".join(problems))
-    return rows, skipped
+    return rows, skipped, notes
+
+
+def apply_overrides(
+    rows: list[dict],
+    overrides: list[Override],
+    offices: list[Office],
+    names: Mapping[tuple[str, str], tuple[list[str], str | None]],
+    map_codes: Mapping[str, set[str]],
+    state_fips: str,
+) -> tuple[list[dict], list[str], list[str]]:
+    """Put state-officeholders' overrides on top of Open States' rows.
+
+    Each override replaces every Open States role in its seat (office and
+    district as Open States writes it): a vacant seat is left empty, and a
+    holder seat gets the person named. A person an override seats who still
+    holds an Open States role in a seat with no override is a problem, not
+    quietly dropped: the seat they left needs its own override, or it would
+    show nobody without anyone having checked it.
+
+    Returns the rows, the problems, and a note for each seat where Open
+    States now lists the override's own person, so the override can end.
+    """
+    by_id = {office.id: office for office in offices}
+    seats = {
+        (override.office_id, override.district): override for override in overrides
+    }
+    seated = {
+        override.person_id: override
+        for override in overrides
+        if override.person_id is not None
+    }
+    kept, problems, notes = [], [], []
+    for row in rows:
+        override = seats.get((row["office_id"], row["district_name"]))
+        if override is None:
+            kept.append(row)
+            continue
+        if override.kind == "holder" and (
+            row["person_id"] == override.person_id or row["name"] == override.name
+        ):
+            notes.append(
+                f"{row['office_slug']} district '{override.district}': Open States"
+                f" now lists {row['name']}; the override may no longer be needed"
+            )
+
+    for row in kept:
+        override = seated.get(row["person_id"])
+        if override is not None:
+            problems.append(
+                f"{row['name']}: an override seats them in"
+                f" {by_id[override.office_id].slug} district '{override.district}',"
+                f" but Open States still lists them in {row['office_slug']} district"
+                f" '{row['district_name']}', which has no override"
+            )
+
+    for override in overrides:
+        if override.kind != "holder":
+            continue
+        office = by_id.get(override.office_id)
+        if office is None or office.district_chamber is None:
+            problems.append(
+                f"override district '{override.district}': its office takes no"
+                " Open States holders"
+            )
+            continue
+        try:
+            codes, seat = place(
+                override.district, office.district_chamber, names, map_codes
+            )
+        except ValueError as error:
+            problems.append(f"{override.name}: {error}")
+            continue
+        kept.append(
+            {
+                "person_id": override.person_id,
+                "office_id": office.id,
+                "office_slug": office.slug,
+                "district_name": override.district,
+                "district_codes": codes,
+                "seat_label": seat,
+                "name": override.name,
+                "party": (
+                    site_party(override.party, state_fips)
+                    if override.party is not None and office.ballot != "nonpartisan"
+                    else None
+                ),
+                "took_office_on": override.since,
+                "terms": Multirange([Range(override.since, override.until, "[)")]),
+                "phone": override.phone,
+                "office_address": override.office_address,
+                "email": override.email,
+                "website": override.website,
+                "contact_form": override.contact_form,
+                "image_url": None,
+                "source_urls": list(override.source_urls),
+            }
+        )
+    return kept, problems, notes
 
 
 def over_seats(
@@ -501,8 +666,22 @@ def load_state(
             person_id
             for (person_id,) in cur.execute(CURATED_TODAY_SQL, {"on_date": today})
         )
-        rows, skipped = holder_rows(
-            state_fips, people, offices, names, map_codes, sha, today, curated_today
+        overrides = [
+            Override(*row)
+            for row in cur.execute(
+                OVERRIDES_SQL, {"state_fips": state_fips, "on_date": today}
+            )
+        ]
+        rows, skipped, notes = holder_rows(
+            state_fips,
+            people,
+            offices,
+            names,
+            map_codes,
+            sha,
+            today,
+            curated_today,
+            overrides,
         )
         kept_ids = [cur.execute(UPSERT_HOLDER_SQL, row).fetchone()[0] for row in rows]
         cur.execute(
@@ -523,6 +702,8 @@ def load_state(
         print(
             f"{POSTAL_BY_FIPS[state_fips]}: skipped roles with no office here: {skipped}"
         )
+    for note in notes:
+        print(f"{POSTAL_BY_FIPS[state_fips]}: {note}")
     return len(rows)
 
 

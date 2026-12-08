@@ -39,6 +39,7 @@ from state_officeholders.models import Holder, StateFile
 from ingest.db import connect
 from ingest.github_archive import download, latest_commit, read_files
 from ingest.logs import configure_logging
+from ingest.openstates_people import seat_codes
 from ingest.runs import record_run
 from ingest.state_legislative_districts import FIRST_DATE
 from ingest.states import FIPS_BY_POSTAL
@@ -217,6 +218,26 @@ VALUES
 """
 
 
+DELETE_OVERRIDES_SQL = """
+DELETE FROM state_openstates_overrides AS override
+USING state_offices AS office
+WHERE override.office_id = office.id
+  AND office.state_fips = %(state_fips)s;
+"""
+
+INSERT_OVERRIDE_SQL = """
+INSERT INTO state_openstates_overrides
+    (office_id, district, district_codes, seat_label, kind, applies, person_id,
+     name, party, phone, office_address, email, website, contact_form,
+     source_urls, source)
+VALUES
+    (%(office_id)s, %(district)s, %(district_codes)s, %(seat_label)s, %(kind)s,
+     daterange(%(since)s, %(until)s), %(person_id)s, %(name)s, %(party)s,
+     %(phone)s, %(office_address)s, %(email)s, %(website)s, %(contact_form)s,
+     %(source_urls)s, %(source)s);
+"""
+
+
 def person_uuid(person: str | UUID | None) -> UUID | None:
     """Return a contact's person as a UUID: Open States writes "ocd-person/<uuid>"."""
     if person is None or isinstance(person, UUID):
@@ -284,7 +305,7 @@ def parse(name: str, content: bytes) -> StateFile:
 
 
 def load_state(conn, state_file: StateFile, sha: str) -> int:
-    """Write one state's offices, links, holders and district names. Returns rows.
+    """Write one state's offices, links, holders, district names and overrides. Returns rows.
 
     Runs inside the caller's transaction, so the state changes all at once
     or not at all.
@@ -460,6 +481,44 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                 }
                 cur.execute(INSERT_DISTRICT_PART_SQL, district_part)
                 written += 1
+
+        # ingest/openstates_people.py applies these over Open States, and the
+        # address lookup shows a vacant one. The seat's map codes come from
+        # the same district names that place an Open States legislator.
+        cur.execute(DELETE_OVERRIDES_SQL, {"state_fips": state_fips})
+        offices = {office.slug: office for office in state_file.offices}
+        names = {
+            (chamber, entry.name): (list(entry.codes), entry.seat)
+            for chamber, entries in state_file.district_names.items()
+            for entry in entries
+        }
+        for override in state_file.openstates_overrides:
+            chamber = offices[override.office].districts or ""
+            codes, seat = seat_codes(override.district, chamber, names)
+            person = override.person
+            contacts = person.contacts if person else None
+            override_row = {
+                "office_id": office_ids[override.office],
+                "district": override.district,
+                "district_codes": codes,
+                "seat_label": seat,
+                "kind": override.kind.value,
+                "since": override.since,
+                "until": override.until,
+                "person_id": person.id if person else None,
+                "name": person.name if person else None,
+                "party": person.party if person else None,
+                "phone": contacts.phone if contacts else None,
+                "office_address": contacts.office_address if contacts else None,
+                "email": contacts.email if contacts else None,
+                "website": contacts.website if contacts else None,
+                "contact_form": contacts.contact_form if contacts else None,
+                # Two quotes can come from one page; the page is cited once.
+                "source_urls": list(dict.fromkeys(q.url for q in override.sources)),
+                "source": sha,
+            }
+            cur.execute(INSERT_OVERRIDE_SQL, override_row)
+            written += 1
     return written
 
 
