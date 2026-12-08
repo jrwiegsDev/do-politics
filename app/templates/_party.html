@@ -1,7 +1,8 @@
 {# The party after a state official's title, in parentheses. A nonpartisan
    office has none, so it says "Nonpartisan". A partisan office whose holder
    has no party recorded (a curated holder whose official page names none)
-   shows nothing rather than calling them nonpartisan. #}
+   says "Party not listed", so they don't read as nonpartisan beside the
+   holders whose party is known (Joe, 2026-12-08). #}
 {% macro party_label(holder) -%}
-{% if holder.party %} ({{ holder.party }}){% elif holder.ballot == "nonpartisan" %} (Nonpartisan){% endif %}
+{% if holder.party %} ({{ holder.party }}){% elif holder.ballot == "nonpartisan" %} (Nonpartisan){% else %} (Party not listed){% endif %}
 {%- endmacro %}
