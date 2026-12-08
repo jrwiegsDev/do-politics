@@ -319,7 +319,7 @@ def test_an_approved_office_is_done_unless_named(conn):
     assert len(offices_to_write(conn, OPUS, offices=["IL/comptroller"])) == 1
 
 
-def test_courts_and_commissions_are_written_but_boards_wait(conn):
+def test_courts_commissions_and_boards_are_all_written(conn):
     add_state_office(
         conn,
         "supreme-court",
@@ -337,7 +337,8 @@ def test_courts_and_commissions_are_written_but_boards_wait(conn):
     add_page(conn, text="The Supreme Court decides appeals. " * 5)
 
     assert [office["slug"] for office in offices_to_write(conn, OPUS)] == [
-        "supreme-court"
+        "board-of-education",
+        "supreme-court",
     ]
 
 

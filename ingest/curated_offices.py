@@ -95,6 +95,19 @@ INSERT INTO state_action_links (office_id, position, label, url)
 VALUES (%(office_id)s, %(position)s, %(label)s, %(url)s);
 """
 
+DELETE_OTHER_MEMBERS_SQL = """
+DELETE FROM state_other_members
+WHERE office_id = %(office_id)s;
+"""
+
+INSERT_OTHER_MEMBER_SQL = """
+INSERT INTO state_other_members
+    (office_id, position, count, how, chosen_by, title, voting, source_urls)
+VALUES
+    (%(office_id)s, %(position)s, %(count)s, %(how)s, %(chosen_by)s, %(title)s,
+     %(voting)s, %(source_urls)s);
+"""
+
 UPSERT_HOLDER_SQL = """
 INSERT INTO state_officials
     (person_id, office_id, district_codes, seat_label, name, party, took_office_on,
@@ -211,10 +224,11 @@ WHERE state_fips = %(state_fips)s;
 INSERT_DISTRICT_PART_SQL = """
 INSERT INTO state_district_parts
     (state_fips, chamber, code, takes_effect_on, name, counties, house_districts,
-     source_urls, source)
+     upper_districts, source_urls, source)
 VALUES
     (%(state_fips)s, %(chamber)s, %(code)s, %(takes_effect_on)s, %(name)s,
-     %(counties)s, %(house_districts)s, %(source_urls)s, %(source)s);
+     %(counties)s, %(house_districts)s, %(upper_districts)s, %(source_urls)s,
+     %(source)s);
 """
 
 
@@ -243,6 +257,20 @@ def person_uuid(person: str | UUID | None) -> UUID | None:
     if person is None or isinstance(person, UUID):
         return person
     return UUID(person.removeprefix("ocd-person/"))
+
+
+def district_codes(district: str | None, districts: str | None) -> list[str] | None:
+    """Return a curated holder's district as the codes the lookup matches.
+
+    A seat elected from the state's U.S. House districts is written "1" in
+    the file but "01" on the congressional map; any other map's districts
+    are stored as written. None for a seat with no district.
+    """
+    if not district:
+        return None
+    if districts == "congressional":
+        return [district.zfill(2)]
+    return [district]
 
 
 def pinned_commit() -> str:
@@ -345,17 +373,38 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                 cur.execute(INSERT_LINK_SQL, link)
                 written += 1
 
+            # Seats voters don't fill, said in one sentence each on the tile.
+            cur.execute(DELETE_OTHER_MEMBERS_SQL, {"office_id": office_id})
+            for position, member in enumerate(office.other_members):
+                other_member = {
+                    "office_id": office_id,
+                    "position": position,
+                    "count": member.count,
+                    "how": member.how.value,
+                    "chosen_by": member.by,
+                    "title": member.title,
+                    "voting": member.voting,
+                    "source_urls": list(member.sources),
+                }
+                cur.execute(INSERT_OTHER_MEMBER_SQL, other_member)
+                written += 1
+
         cur.execute(
             DELETE_MISSING_OFFICES_SQL,
             {"state_fips": state_fips, "slugs": list(office_ids)},
         )
 
+        districts_by_office = {
+            office.slug: office.districts for office in state_file.offices
+        }
         for holder in state_file.holders:
             kind = holder.next_election_kind
             holder_row = {
                 "person_id": holder.id,
                 "office_id": office_ids[holder.office],
-                "district_codes": [holder.district] if holder.district else None,
+                "district_codes": district_codes(
+                    holder.district, districts_by_office[holder.office]
+                ),
                 "seat_label": holder.seat,
                 "name": holder.name,
                 "party": holder.party,
@@ -476,6 +525,7 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                     "name": entry.name,
                     "counties": list(entry.counties),
                     "house_districts": list(entry.house_districts),
+                    "upper_districts": list(entry.upper_districts),
                     "source_urls": list(entry.sources),
                     "source": sha,
                 }

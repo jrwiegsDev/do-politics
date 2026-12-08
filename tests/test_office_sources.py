@@ -461,9 +461,9 @@ def test_all_fetches_every_page_again(committing_conn, monkeypatch):
     assert asked == ["https://example.gov/a"]
 
 
-def test_boards_are_not_fetched_yet(committing_conn, monkeypatch):
-    # Statewide offices, chambers, commissions and courts get office copy;
-    # elected boards wait for DP-14.
+def test_every_kind_of_office_is_fetched_boards_too(committing_conn, monkeypatch):
+    # Elected boards are on the site since DP-14, so their pages are read
+    # for office copy like every other office's.
     add_state_office(
         committing_conn,
         "board-of-education",
@@ -491,7 +491,11 @@ def test_boards_are_not_fetched_yet(committing_conn, monkeypatch):
 
     office_sources.fetch_all(committing_conn, robots=AllowAll())
 
-    assert sorted(asked) == ["https://example.gov/court", "https://example.gov/senate"]
+    assert sorted(asked) == [
+        "https://example.gov/board",
+        "https://example.gov/court",
+        "https://example.gov/senate",
+    ]
 
 
 def test_the_report_names_unusable_pages_and_offices_left_without_text(

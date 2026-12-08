@@ -5,8 +5,9 @@ Usage:
 
 state-officeholders lists what each district of such a map is made of
 (district_parts, stored in state_district_parts by ingest/curated_offices.py):
-whole counties, or districts of the state house (Montana's Public Service
-Commission). The Census publishes no map of these districts, so each one is
+whole counties, districts of the state house (Montana's Public Service
+Commission), or districts of the state senate (Kansas's State Board of
+Education). The Census publishes no map of these districts, so each one is
 built here by joining its parts' shapes (ST_Union) and stored in districts
 beside the legislative maps, with level 'state' and chamber the map's name,
 such as 'supreme-court'. The address lookup then finds them like any state
@@ -15,7 +16,7 @@ district.
 Each state is rebuilt in its own transaction and recorded as its own run:
 the maps this job built for it are deleted and built again from today's
 lists, so a list taken out of the file takes its map with it. A state whose
-list names a county or house district that is not on the loaded maps fails
+list names a county or legislative district that is not on the loaded maps fails
 alone and keeps the maps it had. Maps loaded from a state's own shapefile
 are never touched: only rows this job wrote, marked by their source, are
 replaced.
@@ -51,20 +52,21 @@ ORDER BY state_fips;
 """
 
 PARTS_SQL = """
-SELECT chamber, code, takes_effect_on, name, counties, house_districts, source
+SELECT chamber, code, takes_effect_on, name, counties, house_districts,
+       upper_districts, source
 FROM state_district_parts
 WHERE state_fips = %(state_fips)s
 ORDER BY chamber, code, takes_effect_on;
 """
 
-# The days a state house map starts or ends: a district made of house
-# districts must be built again when that map changes.
-LOWER_MAP_DAYS_SQL = """
+# The days a legislative map starts or ends: a district made of that
+# chamber's districts must be built again when its map changes.
+MAP_DAYS_SQL = """
 SELECT DISTINCT day
 FROM districts
 CROSS JOIN unnest(ARRAY[effective_from, effective_to]) AS day
 WHERE level = 'state'
-  AND chamber = 'lower'
+  AND chamber = %(chamber)s
   AND state_fips = %(state_fips)s
   AND day IS NOT NULL;
 """
@@ -77,7 +79,8 @@ WHERE level = 'state'
 """
 
 # The parts of one district in effect on its first day: counties by their
-# 5-digit code, house districts by their code on the state house map.
+# 5-digit code, house and senate districts by their code on that chamber's
+# map.
 PARTS_WHERE = """
     part.state_fips = %(state_fips)s
     AND part.effective_from <= %(effective_from)s
@@ -86,6 +89,8 @@ PARTS_WHERE = """
         (part.level = 'county' AND part.geoid = ANY (%(counties)s))
         OR (part.level = 'state' AND part.chamber = 'lower'
             AND part.code = ANY (%(house_districts)s))
+        OR (part.level = 'state' AND part.chamber = 'upper'
+            AND part.code = ANY (%(upper_districts)s))
     )
 """
 
@@ -153,9 +158,14 @@ def build_state(conn, state_fips: str) -> int:
         conn.cursor(row_factory=dict_row) as cur,
     ):
         parts = cur.execute(PARTS_SQL, {"state_fips": state_fips}).fetchall()
-        lower_days = {
-            row["day"]
-            for row in cur.execute(LOWER_MAP_DAYS_SQL, {"state_fips": state_fips})
+        map_days = {
+            chamber: {
+                row["day"]
+                for row in cur.execute(
+                    MAP_DAYS_SQL, {"state_fips": state_fips, "chamber": chamber}
+                )
+            }
+            for chamber in ("lower", "upper")
         }
         cur.execute(
             DELETE_BUILT_SQL,
@@ -165,8 +175,12 @@ def build_state(conn, state_fips: str) -> int:
             parts, key=lambda row: (row["chamber"], row["code"])
         ):
             entries = list(group)
-            uses_house = any(entry["house_districts"] for entry in entries)
-            for period in periods(entries, lower_days if uses_house else set()):
+            days: set[date] = set()
+            if any(entry["house_districts"] for entry in entries):
+                days |= map_days["lower"]
+            if any(entry["upper_districts"] for entry in entries):
+                days |= map_days["upper"]
+            for period in periods(entries, days):
                 build_district(cur, state_fips, chamber, code, period)
                 run.rows_loaded += 1
     return run.rows_loaded
@@ -177,7 +191,11 @@ def build_district(
 ) -> None:
     """Join one district's parts for one stretch of days into one districts row."""
     entry = period.entry
-    wanted = set(entry["counties"]) | set(entry["house_districts"])
+    wanted = (
+        set(entry["counties"])
+        | set(entry["house_districts"])
+        | set(entry["upper_districts"])
+    )
     params = {
         "state_fips": state_fips,
         "chamber": chamber,
@@ -189,6 +207,7 @@ def build_district(
         "source": f"{SOURCE_PREFIX}{entry['source'][:12]}",
         "counties": entry["counties"],
         "house_districts": entry["house_districts"],
+        "upper_districts": entry["upper_districts"],
         "expected": len(wanted),
     }
     if cur.execute(BUILD_SQL, params).fetchone() is None:

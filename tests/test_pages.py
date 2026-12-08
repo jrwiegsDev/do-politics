@@ -2429,3 +2429,69 @@ def test_office_tile_cites_an_official_contacts_source(client, conn):
     assert 'href="https://example.gov/contact" rel="noopener"' in tile
     assert "Sources:" in tile
     assert ">example.gov<" in tile
+
+
+# Boards (DP-14)
+
+
+def test_officials_tile_folds_a_board_under_courts_commissions_and_boards(
+    client, conn, monkeypatch
+):
+    add(conn, seated(SENATOR_A), seated(SENATOR_B), seated(REP_13))
+    board = add_state_office(
+        conn,
+        "state-board-of-education",
+        "Member of the State Board of Education",
+        "board",
+        "congressional",
+    )
+    add_state_official(conn, board, "Dana District", district_codes=["13"])
+    geocode_to(monkeypatch, CAPITOL)
+
+    html = " ".join(client.post("/tiles/officials", data=ADDRESS).text.split())
+
+    assert "<h3>Courts, commissions and boards</h3>" in html
+    assert (
+        "<summary>State Board of Education, Congressional District 13: 1 member</summary>"
+        in html
+    )
+    assert "Dana District" in html
+
+
+def test_officials_tile_keeps_its_heading_when_no_board_is_shown(
+    client, conn, monkeypatch
+):
+    add(conn, seated(SENATOR_A), seated(SENATOR_B), seated(REP_13))
+    court = add_state_office(conn, "supreme-court", "Justice", "court")
+    add_state_official(conn, court, "Sam Justice", party=None)
+    geocode_to(monkeypatch, CAPITOL)
+
+    html = client.post("/tiles/officials", data=ADDRESS).text
+
+    assert "<h3>Courts and commissions</h3>" in html
+
+
+def test_office_tile_says_who_else_sits_on_a_board_and_cites_it(client, conn):
+    board = add_state_office(
+        conn,
+        "state-board-of-education",
+        "Member of the State Board of Education",
+        "board",
+        "congressional",
+    )
+    person_id = add_state_official(conn, board, "Dana District", district_codes=["13"])
+    conn.execute(
+        """
+        INSERT INTO state_other_members
+            (office_id, position, count, how, chosen_by, voting, source_urls)
+        VALUES (%s, 0, 3, 'appointed', 'the Governor', true,
+                '{https://law.example.gov/board}')
+        """,
+        (board,),
+    )
+
+    html = office_tile(client, person_id)
+
+    assert "Congressional District 13" in html
+    assert "<li>The board also has 3 members appointed by the Governor.</li>" in html
+    assert 'href="https://law.example.gov/board"' in html
