@@ -108,6 +108,11 @@
   {% if official.next_election %}
   <li>Next election: {{ official.next_election | long_date }}{% if official.next_election_kind == "retention" %}, a yes-or-no retention vote{% endif %}.</li>
   {% endif %}
+  {# Seats on the same body that voters do not fill, one sentence each:
+     "The board also has 3 members appointed by the Governor." #}
+  {% for sentence in official.other_members %}
+  <li>{{ sentence }}</li>
+  {% endfor %}
 </ul>
 
 {# The office's own pages where a resident can act, such as "File a

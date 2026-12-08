@@ -20,9 +20,11 @@ SELECT EXISTS (
 """
 
 # A legislator is found when one of their district codes is the point's
-# district in their own chamber. A statewide official, and a commission or
-# court elected statewide, is found for everyone in the state. A commission
-# or court elected by district is found the same way as a legislator, once
+# district in their own chamber. A statewide official, and a commission,
+# court or board elected statewide, is found for everyone in the state. A
+# commission, court or board elected by district (a board can be elected by
+# the state's U.S. House districts, passed in as chamber 'congressional') is
+# found the same way as a legislator, once
 # the point has a district on its map; a seat on it the whole state elects
 # (Nebraska's Chief Justice, no district codes) shows with the rest of its
 # court. Until its map exists, the whole body waits, never shown with every
@@ -44,9 +46,10 @@ WHERE office.state_fips = %(state_fips)s
   AND holder.terms @> %(on_date)s::date
   AND (
       office.category = 'statewide'
-      OR (office.category IN ('commission', 'court') AND office.district_chamber IS NULL)
+      OR (office.category IN ('commission', 'court', 'board')
+          AND office.district_chamber IS NULL)
       OR (
-          office.category IN ('commission', 'court')
+          office.category IN ('commission', 'court', 'board')
           AND EXISTS (
               SELECT 1
               FROM unnest(%(chambers)s::text[], %(codes)s::text[])
@@ -70,7 +73,11 @@ WHERE office.state_fips = %(state_fips)s
 ORDER BY
     CASE office.district_chamber WHEN 'upper' THEN 1 WHEN 'lower' THEN 2 ELSE 3 END,
     -- Commissions before courts: they set the rates on the reader's bills.
-    CASE office.category WHEN 'statewide' THEN 1 WHEN 'commission' THEN 2 ELSE 3 END,
+    -- Boards (education, universities) come after the courts.
+    CASE office.category
+        WHEN 'statewide' THEN 1 WHEN 'commission' THEN 2 WHEN 'court' THEN 3
+        ELSE 4
+    END,
     CASE office.slug
         WHEN 'supreme-court' THEN 1
         WHEN 'governor' THEN 1
@@ -116,7 +123,9 @@ WHERE office.state_fips = %(state_fips)s
 # from Open States: coalesce() returns its first value that is not NULL.
 #
 # The first ARRAY(...) subquery names each district the seat covers on
-# today's map; the scalar subquery picks the end of the term covering today.
+# today's map (for a seat elected by the state's U.S. House districts, the
+# congressional map); the scalar subquery picks the end of the term covering
+# today.
 FIND_STATE_OFFICIAL_SQL = """
 SELECT holder.person_id, holder.name, holder.party, holder.seat_label,
        holder.took_office_on, holder.next_election, holder.next_election_kind,
@@ -147,9 +156,14 @@ SELECT holder.person_id, holder.name, holder.party, holder.seat_label,
        ARRAY(
            SELECT district.name
            FROM districts AS district
-           WHERE district.level = 'state'
-             AND district.state_fips = office.state_fips
-             AND district.chamber = office.district_chamber
+           WHERE district.state_fips = office.state_fips
+             AND (
+                 (district.level = 'state'
+                  AND district.chamber = office.district_chamber)
+                 OR (office.district_chamber = 'congressional'
+                     AND district.level = 'federal'
+                     AND district.chamber = 'house')
+             )
              AND district.code = ANY (holder.district_codes)
              AND district.effective_from <= %(on_date)s
              AND (district.effective_to IS NULL OR district.effective_to > %(on_date)s)
@@ -170,6 +184,14 @@ ORDER BY office.id
 LIMIT 1;
 """
 
+# Seats on the office's body that voters do not fill, in the file's order.
+FIND_OTHER_MEMBERS_SQL = """
+SELECT count, how, chosen_by, title, voting, source_urls
+FROM state_other_members
+WHERE office_id = %(office_id)s
+ORDER BY position;
+"""
+
 FIND_ACTION_LINKS_SQL = """
 SELECT label, url
 FROM state_action_links
@@ -187,22 +209,29 @@ def find_state_officials(
     state_fips: str,
     state_districts: list[dict],
     on_date: date | None = None,
+    congressional: dict | None = None,
 ) -> dict | None:
     """Return the state legislators and statewide officials for a point's districts.
+
+    congressional is the point's U.S. House district (code and name), for
+    boards elected by it.
 
     None means this state's offices are not loaded yet. Otherwise a dict of
     "legislature" and "statewide" lists, each holder a dict of category,
     title, ballot, person_id, name, party, seat_label and vacant (a
     legislature seat shown as vacant has no person, name or party), and
-    "courts_and_commissions": each commission or court, as a dict of its
-    name, category, holders and district, commissions first. district is the
-    name of the point's district on the body's map, for a body elected by
-    district ("Third Judicial District"), else None.
+    "courts_and_commissions": each commission, court or board, as a dict of
+    its name, category, holders and district, commissions first and boards
+    last. district is the name of the point's district on the body's map,
+    for a body elected by district ("Third Judicial District"), else None.
     """
+    districts = list(state_districts)
+    if congressional is not None:
+        districts.append({"chamber": "congressional", **congressional})
     params = {
         "state_fips": state_fips,
-        "chambers": [district["chamber"] for district in state_districts],
-        "codes": [district["code"] for district in state_districts],
+        "chambers": [district["chamber"] for district in districts],
+        "codes": [district["code"] for district in districts],
         "on_date": on_date or today_in_washington(),
     }
     with conn.cursor(row_factory=dict_row) as cur:
@@ -219,12 +248,10 @@ def find_state_officials(
     )
 
     # A point is in one district per court or commission map.
-    district_names = {
-        district["chamber"]: district["name"] for district in state_districts
-    }
+    district_names = {district["chamber"]: district["name"] for district in districts}
     bodies: dict[int, dict] = {}
     for row in rows:
-        if row["category"] in ("commission", "court"):
+        if row["category"] in ("commission", "court", "board"):
             body = bodies.setdefault(
                 row["office_id"],
                 {
@@ -258,10 +285,12 @@ def body_name(slug: str) -> str:
 
 
 def members(body: dict) -> str:
-    """Say how many sit on a body today: "7 justices", "1 commissioner", "9 judges"."""
+    """Say how many sit on a body today: "7 justices", "1 commissioner", "9 judges", "2 members"."""
     count = len(body["holders"])
     if body["category"] == "commission":
         noun = "commissioner"
+    elif body["category"] == "board":
+        noun = "member"
     elif body["holders"][0]["title"].startswith("Judge"):
         noun = "judge"
     else:
@@ -299,9 +328,48 @@ def find_state_official(
             return None
         office = {"office_id": official["office_id"]}
         links = cur.execute(FIND_ACTION_LINKS_SQL, office).fetchall()
+        others = cur.execute(FIND_OTHER_MEMBERS_SQL, office).fetchall()
         description = cur.execute(OFFICE_COPY_SQL, office).fetchone()
 
-    return official | {"actions": links, "description": description}
+    return official | {
+        "actions": links,
+        "other_members": [
+            other_member_sentence(member, official["category"]) for member in others
+        ],
+        "other_member_sources": [
+            url for member in others for url in member["source_urls"]
+        ],
+        "description": description,
+    }
+
+
+# The word for a body's seats in "The board also has ...".
+BODY_WORDS = {"board": "board", "commission": "commission", "court": "court"}
+
+
+def other_member_sentence(member: dict, category: str) -> str:
+    """Say in one sentence who else sits on a body, beside the seats voters fill.
+
+    "The board also has 3 members appointed by the Governor." The who comes
+    ready to show from state-officeholders ("the Governor"); an ex officio
+    seat names its office ("The Lieutenant Governor also sits on the board").
+    A seat without a vote says so.
+    """
+    body = BODY_WORDS.get(category, "body")
+    count = member["count"]
+    if member["how"] == "ex_officio":
+        title = member["title"]
+        verb = "sits" if count == 1 else "sit"
+        vote = "" if member["voting"] else ", without a vote"
+        return f"{title[:1].upper()}{title[1:]} also {verb} on the {body}{vote}."
+    plural = "" if count == 1 else "s"
+    kind = "nonvoting " if not member["voting"] else ""
+    if member["how"] == "student":
+        kind += "student "
+    how = "appointed by" if member["how"] == "appointed" else "chosen by"
+    return (
+        f"The {body} also has {count} {kind}member{plural} {how} {member['chosen_by']}."
+    )
 
 
 OPEN_STATES_FILES = "https://github.com/openstates/people/"

@@ -1113,3 +1113,163 @@ def test_open_states_holders_in_its_own_offices_stay(committing_conn):
         ("Alex Comptroller", "curated"),
         ("Casey Governor", "openstates"),
     ]
+
+
+# Boards (DP-14): congressional districts, senate-district parts, other members
+
+BOARD = """\
+  - slug: state-board-of-education
+    title: Member of the State Board of Education
+    category: board
+    seats: 1
+    districts: congressional
+    statewide_seats: 1
+    ballot: party-nominated
+    selection: contested
+    term_years: 6
+    holders_from: curated
+    sources:
+      - https://example.gov/board
+    other_members:
+      - count: 3
+        how: appointed
+        by: the Governor
+        voting: true
+        sources:
+          - https://example.gov/board-law
+      - count: 1
+        how: ex_officio
+        title: the Superintendent of Public Instruction
+        voting: false
+        sources:
+          - https://example.gov/board-law
+"""
+BOARD_HOLDERS = """\
+  - id: 2c1b0a99-8877-4655-9443-322110fedcba
+    office: state-board-of-education
+    district: "7"
+    name: Dana District
+    party: Democratic
+    took_office_on: 2025-01-08
+    sources:
+      - https://example.gov/board
+  - id: 3d2c1b0a-9988-4766-a554-433221fedcba
+    office: state-board-of-education
+    name: Avery Atlarge
+    party: Republican
+    took_office_on: 2023-01-10
+    sources:
+      - https://example.gov/board
+"""
+KANSAS_BOARD = """\
+state: KS
+offices:
+  - slug: state-board-of-education
+    title: Member of the State Board of Education
+    category: board
+    seats: 1
+    districts: state-board-of-education
+    ballot: party-nominated
+    selection: contested
+    term_years: 4
+    holders_from: curated
+    sources:
+      - https://example.gov/ks-board
+district_parts:
+  state-board-of-education:
+    - district: "1"
+      upper_districts: ["001", "002", "003", "004"]
+      sources:
+        - https://example.gov/ks-board-districts
+"""
+
+
+def test_a_seat_elected_by_congressional_district_is_padded_to_the_map(
+    committing_conn,
+):
+    file = illinois(offices=(BOARD,), holders=(BOARD_HOLDERS,))
+
+    assert curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA) == []
+
+    # The congressional map writes district 7 as "07"; a seat the whole state
+    # elects has no district.
+    assert rows(
+        committing_conn,
+        "SELECT name, district_codes FROM state_officials ORDER BY name",
+    ) == [("Avery Atlarge", None), ("Dana District", ["07"])]
+    assert rows(
+        committing_conn, "SELECT category, district_chamber FROM state_offices"
+    ) == [("board", "congressional")]
+
+
+def test_a_boards_other_members_are_stored_in_order(committing_conn):
+    file = illinois(offices=(BOARD,), holders=(BOARD_HOLDERS,))
+
+    curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA)
+
+    assert rows(
+        committing_conn,
+        """
+        SELECT position, count, how, chosen_by, title, voting, source_urls
+        FROM state_other_members ORDER BY position
+        """,
+    ) == [
+        (0, 3, "appointed", "the Governor", None, True,
+         ["https://example.gov/board-law"]),
+        (1, 1, "ex_officio", None, "the Superintendent of Public Instruction",
+         False, ["https://example.gov/board-law"]),
+    ]  # fmt: skip
+
+
+def test_other_members_are_replaced_on_each_load(committing_conn):
+    file = illinois(offices=(BOARD,), holders=(BOARD_HOLDERS,))
+    curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA)
+    curated_offices.load(committing_conn, {"il.yaml": file.encode()}, SHA)
+    assert len(rows(committing_conn, "SELECT 1 FROM state_other_members")) == 2
+
+    without = file.replace(
+        file[file.index("    other_members:") : file.index("holders:")], ""
+    )
+    curated_offices.load(committing_conn, {"il.yaml": without.encode()}, SHA)
+
+    assert rows(committing_conn, "SELECT 1 FROM state_other_members") == []
+
+
+def test_a_district_made_of_senate_districts_is_stored(committing_conn):
+    assert (
+        curated_offices.load(committing_conn, {"ks.yaml": KANSAS_BOARD.encode()}, SHA)
+        == []
+    )
+
+    assert rows(
+        committing_conn,
+        """
+        SELECT chamber, code, counties, house_districts, upper_districts
+        FROM state_district_parts
+        """,
+    ) == [("state-board-of-education", "1", [], [], ["001", "002", "003", "004"])]
+
+
+def test_an_ex_officio_seat_needs_its_title(conn):
+    office_id = conn.execute(
+        """
+        INSERT INTO state_offices
+            (state_fips, slug, title, category, seats, district_chamber,
+             seats_by_district, ballot, selection, term_years, holders_from,
+             source_urls, source)
+        VALUES ('17', 'board', 'Board Member', 'board', 1, NULL, '{}',
+                'party-nominated', 'contested', 4, 'curated',
+                '{https://example.gov/board}', 'x')
+        RETURNING id
+        """
+    ).fetchone()[0]
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute(
+            """
+            INSERT INTO state_other_members
+                (office_id, position, count, how, chosen_by, voting, source_urls)
+            VALUES (%s, 0, 1, 'ex_officio', 'the Governor', true,
+                    '{https://example.gov/law}')
+            """,
+            (office_id,),
+        )

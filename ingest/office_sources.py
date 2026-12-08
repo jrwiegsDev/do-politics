@@ -117,8 +117,7 @@ SELECT DISTINCT link.url
 FROM state_offices AS office
 CROSS JOIN unnest(office.source_urls) AS link (url)
 LEFT JOIN state_source_pages AS page ON page.url = link.url
-WHERE office.category IN ('statewide', 'legislature', 'commission', 'court')
-  AND (link.url LIKE 'https://%%' OR link.url LIKE 'http://%%')
+WHERE (link.url LIKE 'https://%%' OR link.url LIKE 'http://%%')
   AND (
       %(all)s
       OR page.url IS NULL
@@ -147,7 +146,6 @@ SELECT page.status, page.url, page.error,
 FROM state_source_pages AS page
 JOIN state_offices AS office ON page.url = ANY (office.source_urls)
 WHERE page.status <> 'ok'
-  AND office.category IN ('statewide', 'legislature', 'commission', 'court')
 GROUP BY page.status, page.url, page.error
 ORDER BY page.status, page.url;
 """
@@ -156,8 +154,7 @@ ORDER BY page.status, page.url;
 OFFICES_WITHOUT_TEXT_SQL = """
 SELECT office.state_fips, office.slug
 FROM state_offices AS office
-WHERE office.category IN ('statewide', 'legislature', 'commission', 'court')
-  AND NOT EXISTS (
+WHERE NOT EXISTS (
       SELECT 1 FROM state_source_pages AS page
       WHERE page.url = ANY (office.source_urls) AND page.status = 'ok'
   )

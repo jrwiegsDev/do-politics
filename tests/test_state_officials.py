@@ -23,6 +23,7 @@ from app.state_officials import (
     find_state_official,
     find_state_officials,
     members,
+    other_member_sentence,
     source_links,
 )
 
@@ -731,3 +732,146 @@ def test_a_vacant_seat_shows_only_on_the_days_it_applies(conn):
     assert vacant_on(date(2026, 12, 7)) == [True]
     assert vacant_on(date(2027, 1, 12)) == [True]
     assert vacant_on(date(2027, 1, 13)) == []
+
+
+# Boards (DP-14)
+
+IL_13 = {"code": "13", "name": "Congressional District 13"}
+
+
+def board_office(conn, district_chamber="congressional"):
+    """Store a made-up board elected by the state's U.S. House districts."""
+    return add_state_office(
+        conn,
+        "state-board-of-education",
+        "Member of the State Board of Education",
+        "board",
+        district_chamber,
+    )
+
+
+def test_a_board_member_is_found_by_the_points_congressional_district(conn):
+    board = board_office(conn)
+    add_state_official(conn, board, "Dana District", district_codes=["13"])
+    add_state_official(conn, board, "Eli Elsewhere", district_codes=["12"])
+    # A seat the whole state elects shows with the district's member.
+    add_state_official(conn, board, "Avery Atlarge", party="Republican")
+
+    found = find_state_officials(conn, "17", CAPITOL_DISTRICTS, congressional=IL_13)
+
+    assert found is not None
+    [body] = found["courts_and_commissions"]
+    assert body["name"] == "State Board of Education"
+    assert body["category"] == "board"
+    assert body["district"] == "Congressional District 13"
+    assert names(body["holders"]) == ["Avery Atlarge", "Dana District"]
+    assert members(body) == "2 members"
+
+
+def test_a_board_by_congressional_district_waits_without_one(conn):
+    board = board_office(conn)
+    add_state_official(conn, board, "Dana District", district_codes=["13"])
+    add_state_official(conn, board, "Avery Atlarge", party="Republican")
+
+    found = loaded_officials(conn)
+
+    assert found["courts_and_commissions"] == []
+
+
+def test_boards_come_after_commissions_and_courts(conn):
+    # Titles chosen so a sort by title alone would put the board first.
+    board = add_state_office(
+        conn, "board-of-regents", "Board of Regents Member", "board"
+    )
+    court = add_state_office(
+        conn, "court-of-appeals", "Judge of the Court of Appeals", "court"
+    )
+    commission = add_state_office(
+        conn, "commerce-commission", "Commissioner", "commission"
+    )
+    add_state_official(conn, board, "Rae Regent", party=None)
+    add_state_official(conn, court, "Sam Justice", party=None)
+    add_state_official(conn, commission, "Cam Commissioner")
+
+    found = loaded_officials(conn)
+
+    assert [body["category"] for body in found["courts_and_commissions"]] == [
+        "commission",
+        "court",
+        "board",
+    ]
+
+
+def test_lookup_finds_a_board_by_the_addresss_house_district(conn):
+    add(conn, SENATOR_A, SENATOR_B, REP_13)
+    board = board_office(conn)
+    add_state_official(conn, board, "Dana District", district_codes=["13"])
+
+    result = lookup(conn, -89.6548, 39.7984, on_date=date(2026, 6, 1))
+
+    assert result is not None
+    [body] = result["state_officials"]["courts_and_commissions"]
+    assert names(body["holders"]) == ["Dana District"]
+    assert body["district"] == result["district"]["name"]
+    # The House district is not one of the state districts shown.
+    assert "congressional" not in [d["chamber"] for d in result["state_districts"]]
+
+
+def test_a_board_members_tile_names_their_congressional_district(conn):
+    board = board_office(conn)
+    person_id = add_state_official(conn, board, "Dana District", district_codes=["13"])
+
+    official = find_state_official(conn, person_id)
+
+    assert official is not None
+    assert official["district_names"] == ["Congressional District 13"]
+
+
+def test_a_board_members_tile_says_who_else_sits_on_the_board(conn):
+    board = board_office(conn)
+    person_id = add_state_official(conn, board, "Dana District", district_codes=["13"])
+    conn.execute(
+        """
+        INSERT INTO state_other_members
+            (office_id, position, count, how, chosen_by, title, voting, source_urls)
+        VALUES (%(office)s, 0, 3, 'appointed', 'the Governor', NULL, true,
+                '{https://example.gov/law}'),
+               (%(office)s, 1, 1, 'ex_officio', NULL, 'the Lieutenant Governor',
+                false, '{https://example.gov/law2}')
+        """,
+        {"office": board},
+    )
+
+    official = find_state_official(conn, person_id)
+
+    assert official is not None
+    assert official["other_members"] == [
+        "The board also has 3 members appointed by the Governor.",
+        "The Lieutenant Governor also sits on the board, without a vote.",
+    ]
+    assert official["other_member_sources"] == [
+        "https://example.gov/law",
+        "https://example.gov/law2",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("member", "category", "sentence"),
+    [
+        ({"count": 1, "how": "appointed", "chosen_by": "the Governor", "voting": True},
+         "board", "The board also has 1 member appointed by the Governor."),
+        ({"count": 2, "how": "student", "chosen_by": "the student body presidents",
+          "voting": False},
+         "board",
+         ("The board also has 2 nonvoting student members chosen by the student"
+          " body presidents.")),
+        ({"count": 1, "how": "other", "chosen_by": "the tribal councils",
+          "voting": True},
+         "commission", "The commission also has 1 member chosen by the tribal councils."),
+        ({"count": 2, "how": "ex_officio", "title": "the Governor and the Treasurer",
+          "voting": True},
+         "board", "The Governor and the Treasurer also sit on the board."),
+    ],
+)  # fmt: skip
+def test_each_kind_of_other_seat_reads_as_one_sentence(member, category, sentence):
+    assert other_member_sentence(member, category) == sentence
