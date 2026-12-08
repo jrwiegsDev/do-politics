@@ -59,7 +59,9 @@
   {% else %}
     {% if state_officials.legislature %}
     <h3>Your state legislature</h3>
-    <p class="state-districts">{{ state_districts | map(attribute="name") | join(" · ") }}</p>
+    {# Only the legislature's own districts: a court's or commission's
+       district is named on its body in "Courts and commissions". #}
+    <p class="state-districts">{{ state_districts | selectattr("chamber", "in", ["upper", "lower"]) | map(attribute="name") | join(" · ") }}</p>
     <ul>
       {% for holder in state_officials.legislature %}
       {% if holder.vacant %}
