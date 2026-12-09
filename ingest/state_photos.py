@@ -26,6 +26,17 @@ states. A legislator here gets a photo only when the match is certain:
   crowd or event picture, where the face shown may be someone else's, is
   never used.
 
+Statewide officials, justices, commissioners and board members are matched
+the same way, from the state offices Wikidata shows them holding with no
+end recorded, with one rule more: Wikidata must show them in this very
+office. Its name for the position, without the state's name and a few
+small words, must be the office's title ("Governor of Montana" is
+"Governor"; "Associate Justice of the Colorado Supreme Court" is "Justice
+of the Supreme Court"), so a Lieutenant Governor never matches a
+Governor's record, and someone found only through an old seat Wikidata
+never closed gets no photo. Wikidata rarely records a justice's seat, so
+most justices have none from here.
+
 Anything less leaves the plain silhouette: a wrong face on the wrong person
 is the one mistake this must never make. Each photo is stored with its
 Commons page, license and credit line, which the office tile shows beside
@@ -181,6 +192,27 @@ SELECT ?person ?personLabel ?positionLabel ?stateLabel ?image ?districtLabel WHE
 }
 """
 
+# Every other state office a person holds with no end recorded: a position
+# that applies to the state (P1001) and isn't a legislative seat. Many
+# statements have no start date, so none is required here; the office's own
+# name must match instead (see same_office()).
+OFFICES_QUERY = """
+SELECT ?person ?personLabel ?positionLabel ?image WHERE {
+  ?position wdt:P1001 ?state .
+  FILTER NOT EXISTS { ?position wdt:P279* wd:Q106088317 }
+  ?person p:P39 ?held .
+  ?held ps:P39 ?position .
+  FILTER NOT EXISTS { ?held pq:P582 ?end }
+  OPTIONAL { ?person wdt:P18 ?image }
+  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+}
+"""
+
+# Words left out when comparing an office's title with a Wikidata position's
+# name, beside the state's own name: "Associate Justice of the Colorado
+# Supreme Court" and "Justice of the Supreme Court" are the same office.
+SMALL_WORDS = frozenset({"of", "the", "and", "state", "associate", "member"})
+
 # The 50 states only, as the state offices are; not DC or the territories.
 STATES = frozenset(
     fips for postal, fips in FIPS_BY_POSTAL.items() if postal not in NON_VOTING
@@ -207,6 +239,16 @@ FROM state_officials AS holder
 JOIN state_offices AS office ON office.id = holder.office_id
 WHERE office.category = 'legislature'
   AND office.district_chamber IN ('upper', 'lower')
+  AND holder.terms @> CURRENT_DATE;
+"""
+
+# Each statewide official, justice, commissioner and board member serving
+# today, once per office.
+OFFICE_HOLDERS_SQL = """
+SELECT DISTINCT holder.person_id, holder.name, office.state_fips, office.title
+FROM state_officials AS holder
+JOIN state_offices AS office ON office.id = holder.office_id
+WHERE office.category <> 'legislature'
   AND holder.terms @> CURRENT_DATE;
 """
 
@@ -310,6 +352,7 @@ class Candidate:
     name: tuple[str, str, str]
     image: str | None  # the Commons file name
     district: int | None
+    position: str = ""  # 'Governor of Montana', for an office other than a seat
 
 
 @dataclass(frozen=True)
@@ -432,6 +475,115 @@ def match(
                 f"{postal_by_fips[holder['state_fips']]} {holder['chamber']} {district},"
                 f" {holder['name']}"
             ),
+        )
+    return list(matches.values()), reasons
+
+
+def office_words(text: str, state_name: str) -> frozenset[str]:
+    """Return the words that name an office, without the state's name or SMALL_WORDS.
+
+    "Illinois Attorney General" and "Attorney General" both give
+    {"attorney", "general"}.
+    """
+    words = re.findall(r"[a-z]+", plain(text))
+    state = set(re.findall(r"[a-z]+", plain(state_name)))
+    return frozenset(word for word in words if word not in state | SMALL_WORDS)
+
+
+def same_office(title: str, position: str, state_name: str) -> bool:
+    """Say whether a Wikidata position is the office with this title, in this state.
+
+    The words must be the same, not just overlap, so a Lieutenant Governor
+    never matches a Governor's record, or a Governor a Lieutenant
+    Governor's.
+    """
+    return office_words(position, state_name) == office_words(title, state_name)
+
+
+def office_candidates_from(bindings: list[dict]) -> list[Candidate]:
+    """Return one state's holders of offices other than seats, from Wikidata's answer."""
+    candidates = []
+    for row in bindings:
+        image = row.get("image", {}).get("value")
+        candidates.append(
+            Candidate(
+                item=row["person"]["value"].rsplit("/", 1)[1],
+                name=name_key(row["personLabel"]["value"]),
+                image=urllib.parse.unquote(image.rsplit("/", 1)[1]) if image else None,
+                district=None,
+                position=row["positionLabel"]["value"],
+            )
+        )
+    return candidates
+
+
+def match_officials(
+    holders: list[dict], candidates: dict[str, list[Candidate]]
+) -> tuple[list[Match], Counter]:
+    """Return each certain match for officials other than legislators, and why the rest got none.
+
+    As for legislators, the Wikidata person has the same name, nobody else
+    holding a state office in that state shares it, there is one photo and
+    its file name carries their last name. On top of that, Wikidata must
+    show them in this very office (same_office()): someone matched only
+    through an old seat Wikidata never closed gets no photo, even when it
+    is the right person. candidates is keyed by state FIPS.
+    """
+    postal_by_fips = {fips: postal for postal, fips in FIPS_BY_POSTAL.items()}
+    # Someone holding two offices is one person, for the name count and
+    # the tally; a match through either office is theirs.
+    people = {
+        (str(h["person_id"]), h["state_fips"], name_key(h["name"])) for h in holders
+    }
+    holder_names: Counter = Counter((fips, key) for _, fips, key in people)
+    titles: dict[str, list[str]] = defaultdict(list)
+    for h in holders:
+        titles[str(h["person_id"])].append(h["title"])
+    matches: dict[str, Match] = {}
+    reasons: Counter = Counter()
+    decided: set[str] = set()
+    for holder in holders:
+        person_id = str(holder["person_id"])
+        if person_id in decided:
+            continue
+        decided.add(person_id)
+        fips, key = holder["state_fips"], name_key(holder["name"])
+        same_name = [c for c in candidates.get(fips, []) if c.name == key]
+        items = {c.item for c in same_name}
+        if not items:
+            reasons["no Wikidata person with that name in a state office"] += 1
+            continue
+        if len(items) > 1 or holder_names[(fips, key)] > 1:
+            reasons["more than one person with that name"] += 1
+            continue
+        state_name = NAME_BY_FIPS[fips]
+        office = next(
+            (
+                title
+                for title in titles[person_id]
+                if any(same_office(title, c.position, state_name) for c in same_name)
+            ),
+            None,
+        )
+        if office is None:
+            reasons["Wikidata doesn't show them in this office"] += 1
+            continue
+        images = {c.image for c in same_name if c.image}
+        if not images:
+            reasons["no photo on Wikidata"] += 1
+            continue
+        if len(images) > 1:
+            reasons["more than one photo on Wikidata"] += 1
+            continue
+        file_name = images.pop()
+        if key[1] not in plain(file_name):
+            reasons["photo's file name lacks their last name"] += 1
+            continue
+        matches[person_id] = Match(
+            person_id=person_id,
+            item=items.pop(),
+            file_name=file_name,
+            matched_on=f"{postal_by_fips[fips]} {office}, {holder['name']}",
         )
     return list(matches.values()), reasons
 
@@ -671,16 +823,18 @@ def fetch_json(url: str, attempts: int = 4, min_wait: float = 0.0) -> dict:
     return json.loads(body)
 
 
-def state_query(name: str) -> str:
-    """Return LEGISLATORS_QUERY for one state, found by its English name.
+def state_query(name: str, query: str = LEGISLATORS_QUERY) -> str:
+    """Return a query (LEGISLATORS_QUERY unless given) for one state, found by its English name.
 
     candidates_from() already relies on Wikidata's English state labels
     being the names in NAME_BY_FIPS ("Illinois"), so the same names pick
     the state here. A seat's position must still apply to that state, so
-    the country of Georgia never matches the state.
+    the country of Georgia never matches the state. For offices other than
+    seats, both Georgias share the label; same_office() and the name rules
+    keep the country's officials from matching.
     """
     label = f"  ?state rdfs:label {json.dumps(name)}@en ."
-    return LEGISLATORS_QUERY.replace("WHERE {", f"WHERE {{\n{label}", 1)
+    return query.replace("WHERE {", f"WHERE {{\n{label}", 1)
 
 
 def query_wikidata() -> list[dict]:
@@ -704,6 +858,27 @@ def query_wikidata() -> list[dict]:
         bindings.extend(answer["results"]["bindings"])
         sleep(WIKIDATA_PAUSE_SECONDS)
     return bindings
+
+
+def query_wikidata_offices() -> dict[str, list[dict]]:
+    """Ask Wikidata who holds each state's other offices, one state at a time, keyed by FIPS.
+
+    Asked state by state, as query_wikidata() is; the answer carries no
+    state, so each state's rows are kept under its FIPS. An unreadable
+    state raises, for the same reason.
+    """
+    answers: dict[str, list[dict]] = {}
+    for fips in sorted(STATES):
+        query = state_query(NAME_BY_FIPS[fips], OFFICES_QUERY)
+        url = (
+            f"{SPARQL_URL}?{urllib.parse.urlencode({'query': query, 'format': 'json'})}"
+        )
+        answer = fetch_json(
+            url, attempts=WIKIDATA_ATTEMPTS, min_wait=WIKIDATA_RETRY_WAIT_SECONDS
+        )
+        answers[fips] = answer["results"]["bindings"]
+        sleep(WIKIDATA_PAUSE_SECONDS)
+    return answers
 
 
 def metadata_field(info: dict, name: str) -> str:
@@ -797,6 +972,29 @@ def unreadable(source: str, exc: Exception, kept: int) -> WikimediaUnreadable:
     )
 
 
+def wikidata_matches(
+    holders: list[dict],
+    office_holders: list[dict],
+    bindings: list[dict],
+    office_answers: dict[str, list[dict]],
+) -> tuple[list[Match], Counter]:
+    """Return the certain matches for legislators and other officials, from Wikidata's answers.
+
+    The other officials' reasons are tallied apart ("other officials: ..."),
+    so the run's report says which rule left each group without a photo.
+    """
+    matches, tally = match(holders, candidates_from(bindings))
+    office_candidates = {
+        fips: office_candidates_from(rows) for fips, rows in office_answers.items()
+    }
+    found, reasons = match_officials(office_holders, office_candidates)
+    seen = {m.person_id for m in matches}
+    matches += [m for m in found if m.person_id not in seen]
+    tally.update({f"other officials: {reason}": n for reason, n in reasons.items()})
+    tally["other officials: matched"] = len(found)
+    return matches, tally
+
+
 def load(conn, dry_run: bool = False) -> Counter:
     """Store each official's photo, as one recorded run. Returns the tally.
 
@@ -807,21 +1005,25 @@ def load(conn, dry_run: bool = False) -> Counter:
     """
     with conn.cursor(row_factory=dict_row) as cur:
         holders = cur.execute(HOLDERS_SQL).fetchall()
+        office_holders = cur.execute(OFFICE_HOLDERS_SQL).fetchall()
         officials = officials_from(
             cur.execute(OFFICIALS_SQL).fetchall(), cur.execute(TERMS_SQL).fetchall()
         )
     tally = Counter()
     tally["legislators"] = len({str(h["person_id"]) for h in holders})
+    tally["other officials"] = len({str(h["person_id"]) for h in office_holders})
     tally["official photos to fetch"] = len(officials)
     if dry_run:
         # A dry run still reports what it can when Wikidata can't be read:
         # the official photos need nothing from it.
         try:
-            bindings = query_wikidata()
+            bindings, office_answers = query_wikidata(), query_wikidata_offices()
         except Exception as exc:  # noqa: BLE001
             tally[f"{WIKIDATA_UNREADABLE} ({type(exc).__name__})"] = 1
             return tally
-        matches, found_tally = match(holders, candidates_from(bindings))
+        matches, found_tally = wikidata_matches(
+            holders, office_holders, bindings, office_answers
+        )
         tally.update(found_tally)
         tally["matched"] = len(matches)
         return tally
@@ -834,10 +1036,12 @@ def load(conn, dry_run: bool = False) -> Counter:
         # Each failure is raised before the DELETE below, so no Commons
         # photo is removed; the official photos are already committed.
         try:
-            bindings = query_wikidata()
+            bindings, office_answers = query_wikidata(), query_wikidata_offices()
         except Exception as exc:
             raise unreadable("Wikidata", exc, len(kept)) from exc
-        matches, found_tally = match(holders, candidates_from(bindings))
+        matches, found_tally = wikidata_matches(
+            holders, office_holders, bindings, office_answers
+        )
         tally.update(found_tally)
         tally["matched"] = len(matches)
         matches = [found for found in matches if found.person_id not in kept]

@@ -241,6 +241,151 @@ def test_another_chambers_namesake_is_no_match():
     assert matches == []
 
 
+# Matching statewide officials, justices, commissioners and board members
+
+
+@pytest.mark.parametrize(
+    ("title", "position", "state", "same"),
+    [
+        ("Governor", "Governor of Montana", "Montana", True),
+        ("Attorney General", "Illinois Attorney General", "Illinois", True),
+        ("Comptroller", "New York State Comptroller", "New York", True),
+        (
+            "Justice of the Supreme Court",
+            "Associate Justice of the Colorado Supreme Court",
+            "Colorado",
+            True,
+        ),
+        ("Commissioner of Insurance", "Kansas Insurance Commissioner", "Kansas", True),
+        ("Lieutenant Governor", "Governor of Ohio", "Ohio", False),
+        ("Governor", "Lieutenant Governor of Ohio", "Ohio", False),
+        (
+            "Justice of the Supreme Court",
+            "member of the Wisconsin State Assembly",
+            "Wisconsin",
+            False,
+        ),
+        ("Governor", "Governor of West Virginia", "Virginia", False),
+    ],
+)
+def test_a_position_is_the_office_only_when_its_words_are_the_title(
+    title, position, state, same
+):
+    assert sp.same_office(title, position, state) is same
+
+
+def official_holder(name, title="Governor", state="17", person="p1"):
+    return {"person_id": person, "name": name, "state_fips": state, "title": title}
+
+
+def office_candidate(
+    name, position="Governor of Illinois", item="Q1", image="Jane Smith.jpg"
+):
+    return Candidate(
+        item=item, name=sp.name_key(name), image=image, district=None, position=position
+    )
+
+
+def test_wikidatas_office_holders_are_read_with_their_positions():
+    rows = [
+        {
+            "person": {"value": "http://www.wikidata.org/entity/Q9"},
+            "personLabel": {"value": "Jane Smith"},
+            "positionLabel": {"value": "Governor of Illinois"},
+            "image": {
+                "value": "http://commons.wikimedia.org/wiki/Special:FilePath/Jane%20Smith.jpg"
+            },
+        },
+        {
+            "person": {"value": "http://www.wikidata.org/entity/Q10"},
+            "personLabel": {"value": "Pat Lee"},
+            "positionLabel": {"value": "Illinois Comptroller"},
+        },
+    ]
+
+    assert sp.office_candidates_from(rows) == [
+        Candidate(
+            "Q9", ("jane", "smith", ""), "Jane Smith.jpg", None, "Governor of Illinois"
+        ),
+        Candidate("Q10", ("pat", "lee", ""), None, None, "Illinois Comptroller"),
+    ]
+
+
+def test_a_governor_shown_in_that_office_is_a_match():
+    matches, _ = sp.match_officials(
+        [official_holder("Jane Smith")], {"17": [office_candidate("Jane Smith")]}
+    )
+
+    assert matches == [
+        sp.Match("p1", "Q1", "Jane Smith.jpg", "IL Governor, Jane Smith")
+    ]
+
+
+def test_someone_found_only_through_an_old_seat_is_no_match():
+    old_seat = office_candidate(
+        "Jane Smith", position="member of the Illinois House of Representatives"
+    )
+
+    matches, reasons = sp.match_officials(
+        [official_holder("Jane Smith")], {"17": [old_seat]}
+    )
+
+    assert matches == []
+    assert reasons == Counter({"Wikidata doesn't show them in this office": 1})
+
+
+def test_an_official_with_a_namesake_in_another_state_office_is_no_match():
+    matches, reasons = sp.match_officials(
+        [official_holder("Jane Smith")],
+        {
+            "17": [
+                office_candidate("Jane Smith"),
+                office_candidate("Jane Smith", "Illinois Comptroller", item="Q2"),
+            ]
+        },
+    )
+
+    assert matches == []
+    assert reasons == Counter({"more than one person with that name": 1})
+
+
+def test_two_officials_with_the_name_is_no_match_for_either():
+    matches, _ = sp.match_officials(
+        [
+            official_holder("Jane Smith"),
+            official_holder("Jane Smith", "Comptroller", person="p2"),
+        ],
+        {"17": [office_candidate("Jane Smith")]},
+    )
+
+    assert matches == []
+
+
+def test_an_official_needs_one_photo_named_for_them():
+    group = office_candidate("Jane Smith", image="Inauguration crowd.jpg")
+
+    matches, reasons = sp.match_officials(
+        [official_holder("Jane Smith")], {"17": [group]}
+    )
+
+    assert matches == []
+    assert reasons == Counter({"photo's file name lacks their last name": 1})
+
+
+def test_someone_in_two_offices_is_matched_through_either_and_counted_once():
+    holders = [
+        official_holder("Jane Smith", "Secretary of State"),
+        official_holder("Jane Smith", "Governor"),
+    ]
+
+    matches, reasons = sp.match_officials(
+        holders, {"17": [office_candidate("Jane Smith")]}
+    )
+
+    assert [m.matched_on for m in matches] == ["IL Governor, Jane Smith"]
+    assert reasons == Counter()
+
+
 # Licenses
 
 
@@ -408,7 +553,10 @@ def wikimedia(monkeypatch):
 
     monkeypatch.setattr(sp, "download_image", fake_download)
     monkeypatch.setattr(sp, "PAUSE_SECONDS", 0)
-    return {"downloads": downloads, "answer": answer}
+    # Wikidata rows for offices other than seats, by state FIPS; none unless a test adds them.
+    offices: dict = {}
+    monkeypatch.setattr(sp, "query_wikidata_offices", lambda: offices)
+    return {"downloads": downloads, "answer": answer, "offices": offices}
 
 
 def stored(conn):
@@ -514,6 +662,37 @@ def test_a_file_commons_does_not_know_is_counted_and_not_stored(
 
     assert tally["file not found on Commons"] == 1
     assert stored(committing_conn) == []
+
+
+def test_a_governor_shown_in_that_office_gets_a_commons_photo(
+    committing_conn, illinois_rep, wikimedia
+):
+    governor_office = add_state_office(committing_conn, "governor", "Governor")
+    governor = add_state_official(committing_conn, governor_office, "Pat Lee")
+    committing_conn.commit()
+    wikimedia["offices"]["17"] = [
+        {
+            "person": {"value": "http://www.wikidata.org/entity/Q77"},
+            "personLabel": {"value": "Pat Lee"},
+            "positionLabel": {"value": "Governor of Illinois"},
+            "image": {
+                "value": "http://commons.wikimedia.org/wiki/Special:FilePath/Pat%20Lee.jpg"
+            },
+        }
+    ]
+
+    tally = sp.load(committing_conn)
+
+    assert tally["other officials"] == 1
+    assert tally["other officials: matched"] == 1
+    assert tally["stored"] == 2
+    rows = {row[0]: row for row in stored(committing_conn)}
+    assert (rows[governor][3], rows[governor][8], rows[governor][9]) == (
+        "commons",
+        "Q77",
+        "IL Governor, Pat Lee",
+    )
+    assert illinois_rep in rows
 
 
 def test_a_dry_run_stores_nothing(committing_conn, illinois_rep, wikimedia):
@@ -991,7 +1170,9 @@ def cut_off():
     raise IncompleteBody("https://query.wikidata.org/sparql sent an incomplete answer")
 
 
-@pytest.mark.parametrize("failing", ["query_wikidata", "commons_files"])
+@pytest.mark.parametrize(
+    "failing", ["query_wikidata", "query_wikidata_offices", "commons_files"]
+)
 def test_wikimedia_failing_keeps_every_commons_photo(
     committing_conn, illinois_rep, wikimedia, monkeypatch, failing
 ):
@@ -1007,7 +1188,11 @@ def test_wikimedia_failing_keeps_every_commons_photo(
 
 @pytest.mark.parametrize(
     ("failing", "source"),
-    [("query_wikidata", "Wikidata"), ("commons_files", "Commons")],
+    [
+        ("query_wikidata", "Wikidata"),
+        ("query_wikidata_offices", "Wikidata"),
+        ("commons_files", "Commons"),
+    ],
 )
 def test_wikimedia_failing_still_stores_official_photos_and_fails_the_run(
     committing_conn, illinois_rep, wikimedia, state_site, monkeypatch, failing, source
