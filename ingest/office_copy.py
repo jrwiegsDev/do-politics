@@ -30,6 +30,11 @@ model, never twice from the same words. The words change when a cited page
 is added, when a page becomes readable or stops being readable, or when a
 page fetched again reads differently.
 
+Each part comes back as a list of sentences and is stored joined into one
+text. An answer with more than MAX_SENTENCES sentences or MAX_WORDS words
+in a part, or with a semicolon, is not stored, so the next run writes that
+office again; a revision may be as long as the approved text it changes.
+
 A new draft supersedes the office's older drafts that no one has reviewed,
 so review shows one draft per office. An office with approved text is not
 written again when its words change: the approved text stays, and the run
@@ -114,18 +119,42 @@ CHAMBER_TERMS = {
 }
 
 # The answer is JSON with exactly these two texts, so each lands in its own column.
+# Each part comes back as a list of sentences, so the writer plans one
+# sentence at a time. Structured outputs can't cap how long a list or a
+# string is, so answer_problems() checks the limits before anything is stored.
+SENTENCES = {"type": "array", "items": {"type": "string"}}
 OUTPUT_FORMAT = {
     "type": "json_schema",
     "schema": {
         "type": "object",
         "properties": {
-            "what_it_does": {"type": "string"},
-            "how_it_reaches_you": {"type": "string"},
+            "what_it_does": SENTENCES,
+            "how_it_reaches_you": SENTENCES,
         },
         "required": ["what_it_does", "how_it_reaches_you"],
         "additionalProperties": False,
     },
 }
+
+PARTS = (
+    ("what_it_does", "What this office does"),
+    ("how_it_reaches_you", "How this reaches you"),
+)
+MAX_SENTENCES = 3
+MAX_WORDS = 100
+
+# A sentence ends at ".", "!" or "?", with any closing quote or bracket, then
+# a space and a capital letter or digit, unless the word before is an
+# abbreviation ("Art. IV", "Sec. 5", "St. Louis") or initials ("U.S. Senate").
+SENTENCE_END = re.compile(r"""(\S*?)[.!?]["')\]]*\s+(?=["'(]?[A-Z0-9])""")
+ABBREVIATIONS = frozenset(
+    {
+        "art", "arts", "sec", "secs", "no", "nos", "ch", "cl", "para", "amend",
+        "const", "stat", "ann", "rev", "dept", "st", "mt", "ft", "gen", "gov",
+        "lt", "rep", "sen", "jr", "sr", "dr", "mr", "mrs", "ms", "co", "inc",
+        "corp", "vs", "etc", "approx",
+    }
+)  # fmt: skip
 
 # IL/comptroller: the state's postal code and the office's slug.
 OFFICE_ARGUMENT = re.compile(r"[A-Z]{2}/[a-z0-9-]+")
@@ -136,12 +165,78 @@ OFFICE_ARGUMENT = re.compile(r"[A-Z]{2}/[a-z0-9-]+")
 # the hash prefix against the office's text as it is then.
 CUSTOM_ID = re.compile(r"o(\d+)-h([0-9a-f]{16})-p([0-9a-f]+)")
 
-OFFICES_SQL = """
+# How many members an office has, from DoPolitics' own office data, and how
+# many hold it today, which members_line checks the count against.
+#
+# A district office's seats are counted from the state's named districts when
+# they cover the map: New Hampshire's 203 named districts, overlapping
+# "floterial" ones included, give its 400 seats, where the 164 Census
+# districts don't. A named district with a seat label (Idaho's "10A", "10B")
+# is one seat, and its district is the one its code names. Names with no district (Maine's nonvoting tribal seats) don't
+# count. Otherwise the seats are counted over the map's districts in force
+# today, matching seats_by_district with or without leading zeros (Maryland's
+# map has "01A", its seats "1A").
+OFFICE_SIZE_SQL = """
+LEFT JOIN LATERAL (
+    SELECT
+        CASE
+            WHEN office.district_chamber IS NULL THEN office.seats
+            WHEN named.covered >= mapped.districts THEN named.seats
+            ELSE mapped.seats
+        END AS seats_total,
+        CASE
+            WHEN office.district_chamber IS NULL THEN NULL
+            WHEN named.covered >= mapped.districts THEN named.districts
+            ELSE mapped.districts
+        END AS districts,
+        serving.holders
+    FROM (
+        SELECT count(*) AS covered,
+               count(DISTINCT CASE WHEN name.seat_label IS NOT NULL
+                                   THEN name.codes::text ELSE name.name END) AS districts,
+               sum(CASE WHEN name.seat_label IS NOT NULL THEN 1
+                        ELSE coalesce((office.seats_by_district ->> name.name)::int,
+                                      office.seats)
+                   END) AS seats
+        FROM state_district_names AS name
+        WHERE name.state_fips = office.state_fips
+          AND name.chamber = office.district_chamber
+          AND cardinality(name.codes) >= 1
+    ) AS named,
+    (
+        SELECT count(*) AS districts,
+               sum(coalesce((office.seats_by_district ->> map.code)::int,
+                            (office.seats_by_district ->> ltrim(map.code, '0'))::int,
+                            office.seats)) AS seats
+        FROM (
+            SELECT DISTINCT district.code
+            FROM districts AS district
+            WHERE district.state_fips = office.state_fips
+              AND ((office.district_chamber = 'congressional'
+                    AND district.level = 'federal' AND district.chamber = 'house')
+                   OR (district.level = 'state'
+                       AND district.chamber = office.district_chamber))
+              AND district.effective_from <= current_date
+              AND (district.effective_to IS NULL OR district.effective_to > current_date)
+        ) AS map
+    ) AS mapped,
+    (
+        SELECT count(*) AS holders
+        FROM state_officials AS holder
+        WHERE holder.office_id = office.id
+          AND holder.terms @> current_date
+    ) AS serving
+) AS size ON true
+"""
+
+OFFICES_SQL = f"""
 SELECT office.id AS office_id, state.postal, state.name AS state_name,
        office.slug, office.title, office.category, office.district_chamber,
-       office.term_years, office.source_urls
+       office.term_years, office.source_urls, office.seats_by_district <> '{{}}' AS uneven,
+       size.seats_total, size.districts, size.holders
 FROM state_offices AS office
 JOIN states AS state ON state.fips = office.state_fips
+{OFFICE_SIZE_SQL}
 WHERE (%(offices)s::text[] IS NULL
        OR state.postal || '/' || office.slug = ANY (%(offices)s))
   AND (%(states)s::text[] IS NULL OR state.postal = ANY (%(states)s))
@@ -371,10 +466,13 @@ def source_text(office: dict, pages: list[tuple[str, str]]) -> tuple[str, list[s
     """Return the text Claude is given for an office, and the pages it holds.
 
     pages are (url, text) in the order the office cites them. Short pages
-    come first, whole, then the passages naming the office from long ones,
-    each in a <source> tag with its address, until MAX_SOURCE_CHARS. A long
-    page that never names the office is left out, and the last piece is cut
-    at a line to fit.
+    are taken first, whole, then the passages naming the office from long
+    ones, until MAX_SOURCE_CHARS, so a short page always fits. A long page
+    that never names the office is left out, and the last piece is cut at a
+    line to fit. What fits is then given in the order the office cites it,
+    each in a <source> tag with its address, so the page an office lists
+    first, such as the law that sets its powers, leads: a short page on one
+    program placed first would steer the writing toward that program.
     """
     pattern = naming(office)
     short = [(url, text) for url, text in pages if len(text) <= WHOLE_PAGE_CHARS]
@@ -397,7 +495,9 @@ def source_text(office: dict, pages: list[tuple[str, str]]) -> tuple[str, list[s
         total += len(piece) + 2
         if total >= MAX_SOURCE_CHARS:
             break
-    return "\n\n".join(pieces), used
+    cited = {url: place for place, (url, _) in enumerate(pages)}
+    fitted = sorted(zip(used, pieces, strict=True), key=lambda pair: cited[pair[0]])
+    return "\n\n".join(piece for _, piece in fitted), [url for url, _ in fitted]
 
 
 def with_sources(conn, office: dict) -> dict | None:
@@ -476,14 +576,69 @@ def offices_to_write(
     return due[:limit]
 
 
+# Shares of a whole body a vote can need, each the fewest members that make it.
+SHARES = (
+    ("a majority", lambda n: n // 2 + 1),
+    ("three-fifths", lambda n: -(-3 * n // 5)),
+    ("two-thirds", lambda n: -(-2 * n // 3)),
+    ("three-fourths", lambda n: -(-3 * n // 4)),
+)
+
+# A count is trusted when the people serving today fit it: never more holders
+# than seats, and no more empty seats than a few vacancies explain.
+MOST_VACANT_SHARE = 0.06
+MOST_VACANT_SEATS = 2
+
+NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five"}
+
+
+def members_total(office: dict) -> int | None:
+    """Return how many members the office has, or None for one holder or a count in doubt."""
+    total, holders = office.get("seats_total"), office.get("holders")
+    if total is None or total < 2 or holders is None:
+        return None
+    vacant = total - holders
+    if vacant < 0 or vacant > max(MOST_VACANT_SEATS, total * MOST_VACANT_SHARE):
+        return None
+    return total
+
+
+def members_lines(office: dict) -> str:
+    """Return the office's size and the members each share of it takes, or "" when unknown.
+
+    The arithmetic is done here so the model never has to: "a two-thirds
+    vote of 65 members" is 44, not 43.
+    """
+    total = members_total(office)
+    if total is None:
+        return ""
+    districts = office.get("districts")
+    if districts and not office.get("uneven") and total % districts == 0:
+        each = total // districts
+        how = (
+            f", {NUMBER_WORDS.get(each, str(each))} from each of {districts} districts"
+        )
+    elif districts:
+        # Maryland's 141 delegates come from 47 districts, some split into
+        # subdistricts on the map, so a count of map districts would mislead.
+        how = ", from districts that elect different numbers of members"
+    else:
+        how = ""
+    shares = ", ".join(
+        f"{name} is {count}" for name, count in ((n, f(total)) for n, f in SHARES)
+    )
+    return f"Members: {total}{how}\nOf all {total} members: {shares}\n"
+
+
 def user_message(office: dict) -> str:
-    """Return what Claude is given for one office: state, title, how it is filled, sources."""
+    """Return what Claude is given: state, title, how it is filled, its size, sources."""
     where = "by district" if office["district_chamber"] else "statewide"
     term = f", for {office['term_years']}-year terms" if office["term_years"] else ""
     return (
         f"State: {office['state_name']}\n"
         f"Office: {office['title']}\n"
-        f"Elected {where}{term}\n\n"
+        f"Elected {where}{term}\n"
+        f"{members_lines(office)}\n"
         f"{office['source_text']}"
     )
 
@@ -515,15 +670,68 @@ def estimate(client, offices: list[dict], model: str) -> None:
 
 
 def read_answer(message) -> dict | None:
-    """Return the two texts from an answer, or None if it stopped short or was declined."""
+    """Return the two texts from an answer, or None if it stopped short or was declined.
+
+    Each part's sentences are joined with spaces into one text.
+    """
     if message.stop_reason != "end_turn":
         return None
     text = next((block.text for block in message.content if block.type == "text"), "")
     answer = json.loads(text)
     return {
-        "what_it_does": answer["what_it_does"].strip(),
-        "how_it_reaches_you": answer["how_it_reaches_you"].strip(),
+        part: " ".join(
+            sentence.strip() for sentence in answer[part] if sentence.strip()
+        )
+        for part, _ in PARTS
     }
+
+
+def split_sentences(text: str) -> list[str]:
+    """Return a text's sentences, split where SENTENCE_END finds one ending."""
+    sentences, start = [], 0
+    for match in SENTENCE_END.finditer(text):
+        word = match.group(1).lstrip("\"'(").lower()
+        if word in ABBREVIATIONS or "." in word or (len(word) == 1 and word.isalpha()):
+            continue
+        sentences.append(text[start : match.end()].strip())
+        start = match.end()
+    rest = text[start:].strip()
+    return [*sentences, rest] if rest else sentences
+
+
+def answer_problems(answer: dict, revising: dict | None = None) -> list[str]:
+    """Return how an answer breaks the length rules, or [] when it keeps them.
+
+    Each part has at most MAX_SENTENCES sentences and MAX_WORDS words, and no
+    semicolon. A revision keeps the sentences its note doesn't touch, word
+    for word, so it may be as long as the approved text it revises (given as
+    revising), never longer.
+    """
+    problems = []
+    for part, label in PARTS:
+        text, most_sentences, most_words = answer[part], MAX_SENTENCES, MAX_WORDS
+        semicolon_allowed = False
+        if revising is not None:
+            old = revising[part]
+            most_sentences = max(most_sentences, len(split_sentences(old)))
+            most_words = max(most_words, len(old.split()))
+            semicolon_allowed = ";" in old
+        sentences, words = len(split_sentences(text)), len(text.split())
+        if sentences > most_sentences:
+            problems.append(f"{label} has {sentences} sentences, over {most_sentences}")
+        if words > most_words:
+            problems.append(f"{label} has {words} words, over {most_words}")
+        if ";" in text and not semicolon_allowed:
+            problems.append(f"{label} has a semicolon")
+    return problems
+
+
+def why_not_stored(message, revising: dict | None = None) -> str | None:
+    """Return why an answer can't be stored, or None when it can."""
+    answer = read_answer(message)
+    if answer is None:
+        return f"the answer ended with {message.stop_reason}"
+    return ", ".join(answer_problems(answer, revising)) or None
 
 
 def store(
@@ -533,15 +741,17 @@ def store(
     message,
     cost: Decimal,
     revised_from: int | None = None,
+    revising: dict | None = None,
 ) -> bool:
     """Store one answer as a draft, and return whether a new row was written.
 
-    revised_from is the row a rewrite answers. Nothing is stored for an
-    answer that was cut short or declined, or one already stored. A new
-    original supersedes the office's other unreviewed drafts.
+    revised_from is the row a rewrite answers, and revising the approved
+    text a revision changes. Nothing is stored for an answer that was cut
+    short or declined, one over the length rules, or one already stored. A
+    new original supersedes the office's other unreviewed drafts.
     """
     answer = read_answer(message)
-    if answer is None:
+    if answer is None or answer_problems(answer, revising):
         return False
     row = conn.execute(
         INSERT_SQL,
@@ -589,10 +799,11 @@ def sample(conn, client, offices: list[dict], model: str, budget: float) -> Deci
             run.rows_loaded += store(conn, office, PROMPT_VERSION, message, cost)
             run.commit(conn)
             print(f"{office['postal']}/{office['slug']}: ${cost:.4f}", flush=True)
+            reason = why_not_stored(message)
+            if reason is not None:
+                print(f"  Not stored: {reason}.")
             answer = read_answer(message)
-            if answer is None:
-                print(f"  Not stored: the answer ended with {message.stop_reason}.")
-            else:
+            if answer is not None:
                 show(answer)
     print(f"Spent ${spent:.4f}.")
     return spent
@@ -652,11 +863,9 @@ def collect(conn, client, batch_id: str) -> Decimal | None:
                 )
                 continue
             run.rows_loaded += store(conn, office, prompt_version, message, cost)
-            if read_answer(message) is None:
-                print(
-                    f"  {result.custom_id}: not stored, the answer ended with "
-                    f"{message.stop_reason}"
-                )
+            reason = why_not_stored(message)
+            if reason is not None:
+                print(f"  {result.custom_id}: not stored, {reason}")
     print(f"The batch cost ${spent:.4f}. {run.rows_loaded} new drafts stored.")
     return spent
 
@@ -692,8 +901,14 @@ REWRITE_PROMPTS = {
 
 
 def texts(what: str, how: str) -> str:
-    """Return the two texts as the JSON Claude answers in, for quoting back to it."""
-    return json.dumps({"what_it_does": what, "how_it_reaches_you": how}, indent=2)
+    """Return the two texts as the JSON Claude answers in, sentence by sentence, for quoting back to it."""
+    return json.dumps(
+        {
+            "what_it_does": split_sentences(what),
+            "how_it_reaches_you": split_sentences(how),
+        },
+        indent=2,
+    )
 
 
 def rewrite_params(row: dict, model: str) -> dict:
@@ -742,17 +957,20 @@ def revise(conn, client, rows: list[dict], model: str, budget: float) -> Decimal
             cost = actual_cost(message.usage, model, batch=False)
             spent += cost
             _, prompt_version = REWRITE_PROMPTS[row["kind"]]
+            # A revision, or another try at one, changes the approved text.
+            revising = None if row["kind"] == "redraft" else row
             run.rows_loaded += store(
-                conn, row, prompt_version, message, cost, row["revised_from"]
+                conn, row, prompt_version, message, cost, row["revised_from"], revising
             )
             run.commit(conn)
             print(f"{row['postal']}/{row['slug']}, {row['kind']}: ${cost:.4f}")
+            reason = why_not_stored(message, revising)
+            if reason is not None:
+                print(f"  Not stored: {reason}.")
             answer = read_answer(message)
-            if answer is None:
-                print(f"  Not stored: the answer ended with {message.stop_reason}.")
-            elif row["kind"] == "redraft":
+            if answer is not None and revising is None:
                 show(answer)
-            else:
+            elif answer is not None:
                 show_changes(row["what_it_does"], row["how_it_reaches_you"], answer)
     print(f"Spent ${spent:.4f}.")
     return spent

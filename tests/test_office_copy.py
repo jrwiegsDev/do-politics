@@ -3,12 +3,13 @@ sends a request or spends anything."""
 
 import hashlib
 import json
+from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 
 import psycopg
 import pytest
-from helpers import add_state_office
+from helpers import add_state_office, add_state_official
 
 from ingest import office_copy, prompt
 from ingest.office_copy import (
@@ -19,6 +20,8 @@ from ingest.office_copy import (
     collect,
     custom_id,
     excerpt,
+    find_offices,
+    members_lines,
     naming,
     offices_to_write,
     request_params,
@@ -53,9 +56,14 @@ def office(slug="comptroller", title="Comptroller") -> dict:
     return {"slug": slug, "title": title}
 
 
-def answer(stop_reason="end_turn", what=" It pays the bills. ", how="You get paid."):
-    """Build a made-up answer from Claude, with a thinking block before the text."""
-    text = json.dumps({"what_it_does": what, "how_it_reaches_you": how})
+def answer(
+    stop_reason="end_turn", what=(" It pays the bills. ",), how=("You get paid.",)
+):
+    """Build a made-up answer from Claude, with a thinking block before the text.
+
+    Each part is a list of sentences, as the output format asks.
+    """
+    text = json.dumps({"what_it_does": list(what), "how_it_reaches_you": list(how)})
     return SimpleNamespace(
         stop_reason=stop_reason,
         model=OPUS,
@@ -213,17 +221,28 @@ def test_a_page_that_never_names_the_office_has_no_excerpt():
     assert excerpt(numbered(30), naming(office())) == ""
 
 
-def test_short_pages_go_in_whole_and_before_long_ones():
+def test_short_pages_go_in_whole_and_pages_keep_the_order_they_are_cited_in():
     long_page = numbered(2000, {1000})
     pages = [("https://example.gov/long", long_page), (URL, DUTIES)]
 
     text, used = source_text(office(), pages)
 
-    assert used == [URL, "https://example.gov/long"]
-    assert text.index(URL) < text.index("https://example.gov/long")
+    assert used == ["https://example.gov/long", URL]
+    assert text.index("https://example.gov/long") < text.index(URL)
     assert DUTIES.strip() in text
     assert "line 1000 names the Comptroller" in text
     assert "line 1\n" not in text
+
+
+def test_a_short_page_cited_last_still_fits_when_long_pages_fill_the_cap():
+    every_line = numbered(3000, set(range(3000)))
+    pages = [("https://example.gov/long", every_line), (URL, DUTIES)]
+
+    text, used = source_text(office(), pages)
+
+    assert used == ["https://example.gov/long", URL]
+    assert DUTIES.strip() in text
+    assert len(text) <= MAX_SOURCE_CHARS
 
 
 def test_a_long_page_that_never_names_the_office_is_left_out():
@@ -381,6 +400,202 @@ def test_the_message_gives_the_state_the_title_how_it_is_filled_and_the_sources(
     assert f'<source url="{URL}">' in message
 
 
+# How many members an office has
+
+
+def size(total, holders=None, districts=None, uneven=False) -> dict:
+    holders = total if holders is None else holders
+    return {
+        "seats_total": total,
+        "holders": holders,
+        "districts": districts,
+        "uneven": uneven,
+    }
+
+
+def test_members_elected_evenly_by_district_add_up_and_each_share_is_counted():
+    assert members_lines(size(60, districts=30)) == (
+        "Members: 60, two from each of 30 districts\n"
+        "Of all 60 members: a majority is 31, three-fifths is 36, two-thirds is 40,"
+        " three-fourths is 45\n"
+    )
+
+
+def test_a_share_is_the_fewest_members_that_make_it():
+    lines = members_lines(size(65, districts=65))
+
+    assert "one from each of 65 districts" in lines
+    assert (
+        "a majority is 33, three-fifths is 39, two-thirds is 44, three-fourths is 49"
+        in lines
+    )
+
+
+def test_districts_of_different_sizes_are_not_counted():
+    lines = members_lines(size(141, districts=71, uneven=True))
+
+    assert lines.startswith("Members: 141, from districts that elect different numbers")
+    assert "71 districts" not in lines
+
+
+def test_a_body_elected_statewide_gives_only_its_size():
+    assert members_lines(size(7)).startswith(
+        "Members: 7\nOf all 7 members: a majority is 4,"
+    )
+
+
+@pytest.mark.parametrize(
+    ("total", "holders"),
+    [
+        (1, 1),  # one holder: nothing to count
+        (8, 9),  # more holders than seats: a seat the count misses
+        (7, 3),  # more empty seats than vacancies explain
+        (None, 0),
+    ],
+)
+def test_no_count_is_given_when_it_is_in_doubt(total, holders):
+    assert members_lines(size(total, holders)) == ""
+
+
+def test_a_few_vacancies_still_trust_the_count():
+    assert members_lines(size(400, holders=382, uneven=True)).startswith("Members: 400")
+    assert members_lines(size(60, holders=58, districts=30)).startswith("Members: 60")
+
+
+# The test database holds Illinois's real legislative maps, so these tests
+# draw their own.
+MAP = "test-map"
+
+
+def add_district(conn, chamber, code, effective_to=None, level="state"):
+    conn.execute(
+        """
+        INSERT INTO districts
+            (level, chamber, state_fips, code, geoid, name, effective_from,
+             effective_to, source, boundary)
+        VALUES (%s, %s, '17', %s, %s, %s, '2020-01-01', %s, 'test',
+                ST_Multi(ST_MakeEnvelope(-89, 38, -88, 39, 4269)))
+        """,
+        [level, chamber, code, f"17{code}", f"District {code}", effective_to],
+    )
+
+
+def add_district_name(conn, chamber, name, codes, seat_label=None, note=None):
+    conn.execute(
+        """
+        INSERT INTO state_district_names
+            (state_fips, chamber, name, codes, seat_label, note, source)
+        VALUES ('17', %s, %s, %s, %s, %s, 'test')
+        """,
+        [chamber, name, codes, seat_label, note],
+    )
+
+
+def house(conn, seats=1, seats_by_district="{}") -> int:
+    office_id = add_state_office(
+        conn, "state-house", "State Representative", "legislature", MAP
+    )
+    conn.execute(
+        "UPDATE state_offices SET seats = %s, seats_by_district = %s WHERE id = %s",
+        [seats, seats_by_district, office_id],
+    )
+    return office_id
+
+
+def found(conn) -> dict:
+    [office] = find_offices(conn, offices=["IL/state-house"])
+    return office
+
+
+def test_seats_are_counted_over_the_districts_in_force_today(conn):
+    house(conn, seats=2)
+    for code in ("001", "002", "003"):
+        add_district(conn, MAP, code)
+    add_district(conn, MAP, "004", effective_to="2021-01-01")
+
+    office = found(conn)
+
+    assert (office["seats_total"], office["districts"]) == (6, 3)
+
+
+def test_named_districts_that_cover_the_map_count_the_seats(conn):
+    # New Hampshire: an overlapping district the map doesn't draw adds seats.
+    house(conn, seats_by_district='{"Floterial 1": 3}')
+    add_district(conn, MAP, "001")
+    add_district(conn, MAP, "002")
+    add_district_name(conn, MAP, "District 1", ["001"])
+    add_district_name(conn, MAP, "District 2", ["002"])
+    add_district_name(conn, MAP, "Floterial 1", ["001", "002"])
+
+    office = found(conn)
+
+    assert (office["seats_total"], office["districts"]) == (5, 3)
+
+
+def test_a_named_seat_is_one_seat_in_the_district_its_code_names(conn):
+    # Idaho: "1A" and "1B" are the two seats of District 1.
+    house(conn, seats=2)
+    add_district(conn, MAP, "001")
+    add_district_name(conn, MAP, "1A", ["001"], seat_label="Seat A")
+    add_district_name(conn, MAP, "1B", ["001"], seat_label="Seat B")
+
+    office = found(conn)
+
+    assert (office["seats_total"], office["districts"]) == (2, 1)
+
+
+def test_names_without_a_district_leave_the_map_to_count(conn):
+    # Maine: two nonvoting tribal seats are named, every other district isn't.
+    house(conn)
+    for code in ("001", "002", "003"):
+        add_district(conn, MAP, code)
+    add_district_name(conn, MAP, "Tribe", [], note="Nonvoting, not on the map.")
+
+    assert found(conn)["seats_total"] == 3
+
+
+def test_seats_by_district_match_a_map_code_with_leading_zeros(conn):
+    # Maryland: the map says "01A", the seats say "1A".
+    house(conn, seats=3, seats_by_district='{"1A": 1}')
+    add_district(conn, MAP, "01A")
+    add_district(conn, MAP, "002")
+
+    assert found(conn)["seats_total"] == 4
+
+
+def test_only_holders_serving_today_are_counted(conn):
+    office_id = house(conn)
+    add_district(conn, MAP, "001")
+    add_state_official(conn, office_id, "Serving")
+    add_state_official(
+        conn, office_id, "Gone", terms=[(date(2001, 1, 1), date(2003, 1, 1))]
+    )
+
+    assert found(conn)["holders"] == 1
+
+
+def test_the_message_gives_the_members_before_the_sources(conn):
+    office_id = house(conn)
+    conn.execute(
+        "UPDATE state_offices SET source_urls = %s WHERE id = %s", [[URL], office_id]
+    )
+    add_page(conn, text="The House of Representatives passes bills. " * 5)
+    add_district(conn, MAP, "001")
+    add_district(conn, MAP, "002")
+    add_state_official(conn, office_id, "First")
+    add_state_official(conn, office_id, "Second")
+    [due] = offices_to_write(conn, OPUS, offices=["IL/state-house"])
+
+    message = user_message(due)
+
+    assert message.startswith(
+        "State: Illinois\nOffice: State Representative\n"
+        "Elected by district, for 4-year terms\n"
+        "Members: 2, one from each of 2 districts\n"
+    )
+    assert message.index("Of all 2 members") < message.index("<source")
+
+
 def test_the_request_uses_the_office_prompt_and_asks_for_the_two_parts(conn):
     add_comptroller(conn)
     [due] = offices_to_write(conn, OPUS)
@@ -390,6 +605,8 @@ def test_the_request_uses_the_office_prompt_and_asks_for_the_two_parts(conn):
     assert params["system"] == SYSTEM_PROMPT
     schema = params["output_config"]["format"]["schema"]
     assert schema["required"] == ["what_it_does", "how_it_reaches_you"]
+    for part in schema["required"]:
+        assert schema["properties"][part]["type"] == "array"
 
 
 # Sending and storing
@@ -511,6 +728,102 @@ def test_an_answer_cut_short_is_not_stored(committing_conn):
     )
 
     assert stored(committing_conn) == []
+
+
+def test_the_sentences_of_each_part_are_stored_as_one_text(committing_conn):
+    add_comptroller(committing_conn)
+    committing_conn.commit()
+    offices = offices_to_write(committing_conn, OPUS)
+    reply = answer(what=["It pays the bills. ", " It keeps the books."])
+
+    sample(committing_conn, fake_client(answers=[reply]), offices, OPUS, 1)
+
+    [(what, *_)] = stored(committing_conn)
+    assert what == "It pays the bills. It keeps the books."
+
+
+@pytest.mark.parametrize(
+    ("text", "count"),
+    [
+        ("It pays bills. It keeps books! Does it audit? Yes.", 4),
+        ("Art. IV of the constitution sets it up. It pays bills.", 2),
+        ("It reports to the U.S. Senate and to Sec. 5 boards.", 1),
+        ("Its office is in St. Louis. It pays bills.", 2),
+        ('It is called the "fiscal officer." It pays bills.', 2),
+        ("It repealed the rule in 2011. 40 members must agree.", 2),
+        ("It pays $1.5 billion in bills a year.", 1),
+        ("", 0),
+    ],
+)
+def test_sentences_are_counted_past_abbreviations_and_initials(text, count):
+    assert len(office_copy.split_sentences(text)) == count
+
+
+def long_part(sentences=3, words_each=10) -> str:
+    """Return sentences of words_each words: "Word word ... end." """
+    sentence = " ".join(["Word"] + ["word"] * (words_each - 2) + ["end."])
+    return " ".join([sentence] * sentences)
+
+
+def test_an_answer_within_the_limits_has_no_problems():
+    texts = {"what_it_does": long_part(3, 33), "how_it_reaches_you": "You get paid."}
+    assert office_copy.answer_problems(texts) == []
+
+
+def test_too_many_sentences_too_many_words_and_semicolons_are_problems():
+    texts = {
+        "what_it_does": long_part(4),
+        "how_it_reaches_you": long_part(3, 34) + " You pay; it counts.",
+    }
+
+    assert office_copy.answer_problems(texts) == [
+        "What this office does has 4 sentences, over 3",
+        "How this reaches you has 4 sentences, over 3",
+        "How this reaches you has 106 words, over 100",
+        "How this reaches you has a semicolon",
+    ]
+
+
+def test_a_revision_may_be_as_long_as_the_approved_text_but_no_longer():
+    approved = {"what_it_does": long_part(4), "how_it_reaches_you": "A; b."}
+    same = {"what_it_does": long_part(4), "how_it_reaches_you": "A; c."}
+    longer = {"what_it_does": long_part(5), "how_it_reaches_you": "A; c."}
+
+    assert office_copy.answer_problems(same, revising=approved) == []
+    assert office_copy.answer_problems(longer, revising=approved) == [
+        "What this office does has 5 sentences, over 4"
+    ]
+
+
+def test_an_answer_over_the_limits_is_shown_but_not_stored(committing_conn, capsys):
+    add_comptroller(committing_conn)
+    committing_conn.commit()
+    offices = offices_to_write(committing_conn, OPUS)
+    reply = answer(what=["One.", "Two.", "Three.", "Four."])
+
+    sample(committing_conn, fake_client(answers=[reply]), offices, OPUS, 1)
+
+    assert stored(committing_conn) == []
+    out = capsys.readouterr().out
+    assert "Not stored: What this office does has 4 sentences, over 3." in out
+    assert "One. Two. Three. Four." in out
+    # Nothing was stored, so the next run writes the office again.
+    assert len(offices_to_write(committing_conn, OPUS)) == 1
+
+
+def test_collect_names_an_answer_over_the_limits_and_stores_nothing(
+    committing_conn, capsys
+):
+    add_comptroller(committing_conn)
+    committing_conn.commit()
+    [due] = offices_to_write(committing_conn, OPUS)
+    reply = answer(how=["You pay; it counts."])
+    client = fake_client(batches=FakeBatches(results=[batch_result(due, reply)]))
+
+    collect(committing_conn, client, "msgbatch_test")
+
+    assert stored(committing_conn) == []
+    assert "not stored, How this reaches you has a semicolon" in capsys.readouterr().out
 
 
 def test_nothing_is_sent_over_budget(conn):
@@ -746,7 +1059,7 @@ def test_a_revision_quotes_the_approved_text_and_the_note(conn):
     content = params["messages"][0]["content"]
 
     assert params["system"] == REVISION_SYSTEM_PROMPT
-    assert '"what_it_does": "It pays bills."' in content
+    assert '"what_it_does": [\n    "It pays bills."\n  ]' in content
     assert "<editor_note>\nMention audits.\n</editor_note>" in content
     assert "<rejected_text>" not in content
     assert DUTIES.strip() in content
@@ -761,7 +1074,7 @@ def test_a_redraft_quotes_the_rejected_text_and_its_note(conn):
     content = params["messages"][0]["content"]
 
     assert params["system"] == REDRAFT_SYSTEM_PROMPT
-    assert '"what_it_does": "Vague words."' in content
+    assert '"what_it_does": [\n    "Vague words."\n  ]' in content
     assert "<rejection_note>\nToo vague.\n</rejection_note>" in content
     assert "<approved_text>" not in content
 
@@ -795,6 +1108,34 @@ def test_revise_stores_each_rewrite_as_a_draft_pointing_back(committing_conn):
     ).fetchall()
     assert stored_rows == [("draft", approved, REVISION_PROMPT_VERSION)]
     assert rewrites_due(committing_conn) == []
+
+
+def test_revise_stores_no_revision_longer_than_the_approved_text(committing_conn):
+    office_id = add_comptroller(committing_conn)
+    add_row(committing_conn, office_id, "approved", "Does.", note="Mention audits.")
+    committing_conn.commit()
+    rows = rewrites_due(committing_conn)
+    reply = answer(what=["One.", "Two.", "Three.", "Four."])
+
+    revise(committing_conn, fake_client(answers=[reply]), rows, OPUS, budget=1)
+
+    assert committing_conn.execute(
+        "SELECT count(*) FROM state_office_copy WHERE revised_from IS NOT NULL"
+    ).fetchone() == (0,)
+
+
+def test_a_redraft_keeps_the_full_limits(committing_conn):
+    office_id = add_comptroller(committing_conn)
+    add_row(committing_conn, office_id, "rejected", "Vague words.", note="Too vague.")
+    committing_conn.commit()
+    rows = rewrites_due(committing_conn) * 2
+    replies = [answer(what=["One.", "Two.", "Three.", "Four."]), answer()]
+
+    revise(committing_conn, fake_client(answers=replies), rows, OPUS, budget=1)
+
+    assert committing_conn.execute(
+        "SELECT what_it_does FROM state_office_copy WHERE revised_from IS NOT NULL"
+    ).fetchall() == [("It pays the bills.",)]
 
 
 def test_review_shows_a_revision_with_its_changes_marked(committing_conn, capsys):
