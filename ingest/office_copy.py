@@ -141,7 +141,10 @@ PARTS = (
     ("how_it_reaches_you", "How this reaches you"),
 )
 MAX_SENTENCES = 3
-MAX_WORDS = 100
+# The prompt asks for at most 100 words a part. The check allows ten more,
+# so an answer a few words long is stored rather than thrown away and paid
+# for again (Joe, 2026-12-09: 49 of 390 answers came back at 101 to 123).
+MAX_WORDS = 110
 
 # A sentence ends at ".", "!" or "?", with any closing quote or bracket, then
 # a space and a capital letter or digit, unless the word before is an

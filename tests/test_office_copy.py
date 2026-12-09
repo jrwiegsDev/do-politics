@@ -766,20 +766,28 @@ def long_part(sentences=3, words_each=10) -> str:
 
 
 def test_an_answer_within_the_limits_has_no_problems():
-    texts = {"what_it_does": long_part(3, 33), "how_it_reaches_you": "You get paid."}
+    # 110 words: the prompt asks for 100, and the check allows ten more.
+    texts = {
+        "what_it_does": long_part(2, 37) + " " + long_part(1, 36),
+        "how_it_reaches_you": "You get paid.",
+    }
     assert office_copy.answer_problems(texts) == []
+
+
+def test_the_prompt_still_asks_for_100_words():
+    assert "at most 100 words in each part" in " ".join(SYSTEM_PROMPT.split())
 
 
 def test_too_many_sentences_too_many_words_and_semicolons_are_problems():
     texts = {
         "what_it_does": long_part(4),
-        "how_it_reaches_you": long_part(3, 34) + " You pay; it counts.",
+        "how_it_reaches_you": long_part(3, 37) + " You pay; it counts.",
     }
 
     assert office_copy.answer_problems(texts) == [
         "What this office does has 4 sentences, over 3",
         "How this reaches you has 4 sentences, over 3",
-        "How this reaches you has 106 words, over 100",
+        "How this reaches you has 115 words, over 110",
         "How this reaches you has a semicolon",
     ]
 
