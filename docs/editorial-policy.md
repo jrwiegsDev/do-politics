@@ -19,9 +19,13 @@ DoPolitics is openly progressive. This page says how the site writes about bills
 
 - Every fact about what an office can do comes from the official pages it cites. If those pages do not say it, we do not guess, and we never add numbers, places or names they do not give.
 - The same title carries very different power from one state to the next. We say what this office can decide, run, enforce, sign or block in this state, and when its power is shared with or checked by someone else, we say that too.
-- We say how the office's work reaches you: the elections it runs, the money it collects or guards, the complaints it takes, the rules it writes, the licenses it grants. We may describe the widely known effects of those duties, but we never invent specifics the pages do not support.
+- We say how the office's work reaches you: the elections it runs, the money it collects or guards, the complaints it takes, the rules it writes, the licenses it grants. We start with what reaches the most people. We may describe the widely known effects of those duties, but we never invent specifics the pages do not support.
+- We describe what the office does today. When later law or a court ruling has ended a power that an old constitution or law still lists, we leave it out.
 - We write about the office, not the person who holds it, so the words stay true when someone new takes the seat.
-- We keep it short: a few plain sentences for each part, in everyday words, with no legal jargon left unexplained.
+- We bring the facts to you. We name the office's duties rather than telling you they are in the constitution or on another website.
+- When a body has more than one member, we say how many, from our office data, which cites its own official sources. When a vote needs a share of all the members, we give the number it takes: two-thirds of 100 members is 67.
+- Every sentence says something particular to this office. We don't repeat ourselves, and we leave out lines that would be true of any office.
+- We keep it short: at most three plain sentences and 100 words for each part, in everyday words, with no legal jargon left unexplained.
 
 ## Corrections
 
