@@ -26,7 +26,15 @@ whole, and from a long one, such as a whole constitution, only the passages
 that name the office, with a few lines around each, until the office has
 MAX_SOURCE_CHARS. sources_hash is the hash of exactly that text, so an
 office is written again only when its words change, or for a new prompt or
-model, never twice from the same words.
+model, never twice from the same words. The words change when a cited page
+is added, when a page becomes readable or stops being readable, or when a
+page fetched again reads differently.
+
+A new draft supersedes the office's older drafts that no one has reviewed,
+so review shows one draft per office. An office with approved text is not
+written again when its words change: the approved text stays, and the run
+names the office as changed since approval. Naming an office with --office
+writes it again on purpose.
 
 review shows each draft with the pages it came from, to approve or reject,
 each with an optional note, and revise rewrites to those notes as the bill
@@ -167,7 +175,19 @@ VALUES (
     %(how_it_reaches_you)s, %(model)s, %(prompt_version)s, %(input_tokens)s,
     %(output_tokens)s, %(cost_usd)s, %(revised_from)s
 )
-ON CONFLICT DO NOTHING;
+ON CONFLICT DO NOTHING
+RETURNING id;
+"""
+
+# A new original replaces the office's drafts no one has reviewed yet, so
+# review shows one draft per office. Approved and rejected rows stay as
+# decided.
+SUPERSEDE_SQL = """
+UPDATE state_office_copy
+SET status = 'superseded'
+WHERE office_id = %(office_id)s
+  AND status = 'draft'
+  AND id <> %(id)s;
 """
 
 # An approved description with a note is live as it is, and the note says
@@ -419,28 +439,40 @@ def offices_to_write(
 ) -> list[dict]:
     """Return the offices whose current words have no answer yet from this prompt and model.
 
-    An office with no readable page is left out and named. One approved
-    for its current words, by any prompt, is done unless named in offices,
-    so it can be written again on purpose.
+    An office with no readable page is left out and named. An office with
+    approved text, by any prompt and from any words, is done unless named in
+    offices, so it can be written again on purpose; one whose words changed
+    since is named as changed since approval.
     """
     written = conn.execute(WRITTEN_SQL).fetchall()
     tried = {(row[0], row[1], row[2], row[3]) for row in written}
-    approved = {(row[0], row[1]) for row in written if row[4] == "approved"}
+    approved: dict[int, set[str]] = {}
+    for row in written:
+        if row[4] == "approved":
+            approved.setdefault(row[0], set()).add(row[1])
 
-    due, without = [], []
+    due, without, changed = [], [], []
     for office in find_offices(conn, offices, states):
         ready = with_sources(conn, office)
+        name = f"{office['postal']}/{office['slug']}"
         if ready is None:
-            without.append(f"{office['postal']}/{office['slug']}")
+            without.append(name)
             continue
         key = (ready["office_id"], ready["sources_hash"])
         if (*key, PROMPT_VERSION, model) in tried:
             continue
-        if offices is None and key in approved:
+        if offices is None and ready["office_id"] in approved:
+            if ready["sources_hash"] not in approved[ready["office_id"]]:
+                changed.append(name)
             continue
         due.append(ready)
     if without:
         print(f"No readable page yet, so not written: {', '.join(without)}")
+    if changed:
+        print(
+            "Words changed since approval, so the approved text stays and is not"
+            f" written again: {', '.join(changed)}"
+        )
     return due[:limit]
 
 
@@ -505,12 +537,13 @@ def store(
     """Store one answer as a draft, and return whether a new row was written.
 
     revised_from is the row a rewrite answers. Nothing is stored for an
-    answer that was cut short or declined, or one already stored.
+    answer that was cut short or declined, or one already stored. A new
+    original supersedes the office's other unreviewed drafts.
     """
     answer = read_answer(message)
     if answer is None:
         return False
-    inserted = conn.execute(
+    row = conn.execute(
         INSERT_SQL,
         answer
         | {
@@ -524,8 +557,12 @@ def store(
             "cost_usd": cost,
             "revised_from": revised_from,
         },
-    )
-    return inserted.rowcount == 1
+    ).fetchone()
+    if row is None:
+        return False
+    if revised_from is None:
+        conn.execute(SUPERSEDE_SQL, {"office_id": office["office_id"], "id": row[0]})
+    return True
 
 
 def show(answer: dict) -> None:
