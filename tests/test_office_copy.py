@@ -6,6 +6,7 @@ import json
 from decimal import Decimal
 from types import SimpleNamespace
 
+import psycopg
 import pytest
 from helpers import add_state_office
 
@@ -319,6 +320,29 @@ def test_an_approved_office_is_done_unless_named(conn):
     assert len(offices_to_write(conn, OPUS, offices=["IL/comptroller"])) == 1
 
 
+def test_an_approved_office_whose_words_changed_keeps_its_text_and_is_named(
+    conn, capsys
+):
+    office_id = add_comptroller(conn)
+    [due] = offices_to_write(conn, OPUS)
+    add_copy(conn, office_id, due["sources_hash"], PROMPT_VERSION, status="approved")
+    add_page(conn, text=DUTIES + "It also audits every agency.")
+
+    assert offices_to_write(conn, OPUS) == []
+    assert "changed since approval" in capsys.readouterr().out
+    assert len(offices_to_write(conn, OPUS, offices=["IL/comptroller"])) == 1
+
+
+def test_an_office_approved_for_its_words_is_not_named_as_changed(conn, capsys):
+    office_id = add_comptroller(conn)
+    [due] = offices_to_write(conn, OPUS)
+    add_copy(conn, office_id, due["sources_hash"], "oldprompt", status="approved")
+
+    offices_to_write(conn, OPUS)
+
+    assert "changed since approval" not in capsys.readouterr().out
+
+
 def test_courts_commissions_and_boards_are_all_written(conn):
     add_state_office(
         conn,
@@ -394,6 +418,87 @@ def test_sample_stores_each_answer_as_a_draft(committing_conn):
     assert stored(committing_conn) == [
         ("It pays the bills.", "You get paid.", PROMPT_VERSION, [URL], "draft", spent)
     ]
+
+
+def statuses(conn) -> list[tuple]:
+    return conn.execute(
+        "SELECT id, office_id, status FROM state_office_copy ORDER BY id"
+    ).fetchall()
+
+
+def ready_office(conn, office_id) -> dict:
+    return {"office_id": office_id, "sources_hash": "newhash", "used_urls": [URL]}
+
+
+def test_a_new_draft_supersedes_the_older_drafts_no_one_reviewed(conn):
+    office_id = add_comptroller(conn)
+    other = add_state_office(conn, "treasurer", "Treasurer")
+    add_copy(conn, office_id, "hash1", "oldprompt")
+    add_copy(conn, office_id, "hash2", "oldprompt", status="approved")
+    add_copy(conn, office_id, "hash3", "oldprompt", status="rejected")
+    add_copy(conn, other, "hash1", "oldprompt")
+
+    assert office_copy.store(
+        conn, ready_office(conn, office_id), PROMPT_VERSION, answer(), Decimal(0)
+    )
+
+    assert [status for _, _, status in statuses(conn)] == [
+        "superseded",
+        "approved",
+        "rejected",
+        "draft",  # another office's draft
+        "draft",  # the new one
+    ]
+
+
+def test_a_rewrite_leaves_the_other_drafts_alone(conn):
+    office_id = add_comptroller(conn)
+    add_copy(conn, office_id, "hash1", "oldprompt", status="approved")
+    add_copy(conn, office_id, "hash2", "oldprompt")
+    [approved_id, draft_id] = [row[0] for row in statuses(conn)]
+
+    office_copy.store(
+        conn,
+        ready_office(conn, office_id),
+        REVISION_PROMPT_VERSION,
+        answer(),
+        Decimal(0),
+        revised_from=approved_id,
+    )
+
+    assert (draft_id, office_id, "draft") in statuses(conn)
+
+
+def test_an_answer_already_stored_supersedes_nothing(conn):
+    office_id = add_comptroller(conn)
+    add_copy(conn, office_id, "newhash", PROMPT_VERSION)
+    add_copy(conn, office_id, "hash1", "oldprompt")
+
+    assert not office_copy.store(
+        conn, ready_office(conn, office_id), PROMPT_VERSION, answer(), Decimal(0)
+    )
+    assert [status for _, _, status in statuses(conn)] == ["draft", "draft"]
+
+
+def test_a_superseded_row_is_never_reviewed(conn):
+    office_id = add_comptroller(conn)
+    add_copy(conn, office_id, "hash1", "oldprompt")
+    conn.execute("UPDATE state_office_copy SET status = 'superseded'")
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        conn.execute("UPDATE state_office_copy SET reviewed_at = now()")
+
+
+def test_review_shows_one_draft_per_office_once_one_is_superseded(conn, capsys):
+    office_id = add_comptroller(conn)
+    add_copy(conn, office_id, "hash1", "oldprompt")
+    office_copy.store(
+        conn, ready_office(conn, office_id), PROMPT_VERSION, answer(), Decimal(0)
+    )
+
+    review(conn, ask=scripted("s"))
+
+    assert "[1 of 1]" in capsys.readouterr().out
 
 
 def test_an_answer_cut_short_is_not_stored(committing_conn):
