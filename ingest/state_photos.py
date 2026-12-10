@@ -27,9 +27,9 @@ states. A legislator here gets a photo only when the match is certain:
   never used.
 
 Statewide officials, justices, commissioners and board members are matched
-the same way, from the state offices Wikidata shows them holding with no
-end recorded, with one rule more: Wikidata must show them in this very
-office. Its name for the position, without the state's name and a few
+the same way, from the state offices Wikidata shows them holding (no end
+recorded, or one still to come, as for seats), with one rule more:
+Wikidata must show them in this very office. Its name for the position, without the state's name and a few
 small words, must be the office's title ("Governor of Montana" is
 "Governor"; "Associate Justice of the Colorado Supreme Court" is "Justice
 of the Supreme Court"), so a Lieutenant Governor never matches a
@@ -177,6 +177,12 @@ PUBLIC_DOMAIN_REASONS = frozenset(
 # long ago hold a seat with no end recorded, so only seats begun since
 # 2008 count; a legislator whose seat has no start date gets no match,
 # which is safe.
+#
+# A seat or office is held until its end date has passed. Wikidata often
+# records the end of a term before it comes (Tim Walz, Governor of
+# Minnesota, ends 2027-01-04, already recorded on 2026-12-09), so a
+# statement whose end is still to come counts as held; one with no end
+# recorded counts too. Both queries use this same line.
 LEGISLATORS_QUERY = """
 SELECT ?person ?personLabel ?positionLabel ?stateLabel ?image ?districtLabel WHERE {
   ?position wdt:P279* wd:Q106088317 ;
@@ -185,15 +191,16 @@ SELECT ?person ?personLabel ?positionLabel ?stateLabel ?image ?districtLabel WHE
   ?held ps:P39 ?position ;
         pq:P580 ?start .
   FILTER (?start >= "2008-01-01"^^xsd:dateTime)
-  FILTER NOT EXISTS { ?held pq:P582 ?end }
+  FILTER NOT EXISTS { ?held pq:P582 ?end . FILTER (?end <= NOW()) }
   OPTIONAL { ?person wdt:P18 ?image }
   OPTIONAL { ?held pq:P768 ?district }
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
 }
 """
 
-# Every other state office a person holds with no end recorded: a position
-# that applies to the state (P1001) and isn't a legislative seat. Many
+# Every other state office a person holds, with no end recorded or one still
+# to come: a position that applies to the state (P1001) and isn't a
+# legislative seat. Many
 # statements have no start date, so none is required here; the office's own
 # name must match instead (see same_office()).
 OFFICES_QUERY = """
@@ -202,7 +209,7 @@ SELECT ?person ?personLabel ?positionLabel ?image WHERE {
   FILTER NOT EXISTS { ?position wdt:P279* wd:Q106088317 }
   ?person p:P39 ?held .
   ?held ps:P39 ?position .
-  FILTER NOT EXISTS { ?held pq:P582 ?end }
+  FILTER NOT EXISTS { ?held pq:P582 ?end . FILTER (?end <= NOW()) }
   OPTIONAL { ?person wdt:P18 ?image }
   SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
 }
