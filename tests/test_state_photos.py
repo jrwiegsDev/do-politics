@@ -1236,6 +1236,15 @@ def test_a_state_query_finds_the_state_by_its_english_name():
     )
 
 
+@pytest.mark.parametrize("query", [sp.LEGISLATORS_QUERY, sp.OFFICES_QUERY])
+def test_a_term_whose_end_is_still_to_come_counts_as_held(query):
+    # Wikidata often records a term's end before it comes (Tim Walz,
+    # Governor of Minnesota, ends 2027-01-04). Only an end that has passed
+    # leaves a statement out; any end at all used to.
+    assert "FILTER NOT EXISTS { ?held pq:P582 ?end . FILTER (?end <= NOW()) }" in query
+    assert "FILTER NOT EXISTS { ?held pq:P582 ?end }" not in query
+
+
 def test_wikidata_is_asked_one_state_at_a_time_and_the_answers_joined(monkeypatch):
     asked = []
 
