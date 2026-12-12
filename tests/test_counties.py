@@ -58,12 +58,15 @@ def county_file(tmp_path, monkeypatch):
 
 
 def stored_counties(conn) -> list[tuple]:
+    # A county loaded from two maps has a row for each with the same geoid,
+    # so effective_from fixes their order; Postgres guarantees no order the
+    # query does not ask for.
     return conn.execute(
         """
         SELECT state_fips, code, geoid, name, effective_from, effective_to
         FROM districts
         WHERE level = 'county'
-        ORDER BY geoid
+        ORDER BY geoid, effective_from
         """
     ).fetchall()
 
