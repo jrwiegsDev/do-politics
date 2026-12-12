@@ -654,6 +654,100 @@ def test_bill_search_clear_empties_the_results_and_the_bill_tile_and_nothing_els
     assert CLEARS_MEMBER not in response.text
 
 
+# The view switch's slot, and the two buttons it can hold, out of band.
+SWITCH_SLOT = '<div id="view-switch" hx-swap-oob="innerHTML">'
+TO_BILLS = (
+    'hx-get="/tiles/view/bills" hx-swap="none">Search Congressional Bills</button>'
+)
+TO_ADDRESS = 'hx-get="/tiles/view/address" hx-swap="none">Address Lookup</button>'
+
+
+def test_front_page_starts_with_an_empty_view_switch(client):
+    page = client.get("/").text
+
+    # Empty, not even a space, for the stylesheet's :empty rule.
+    assert '<div id="view-switch"></div>' in page
+    assert 'id="address-form"' in page
+    assert 'id="bill-search-form"' in page
+
+
+@pytest.mark.parametrize("path", ["/", "/privacy", "/terms"])
+def test_every_page_has_a_home_page_link_and_a_plain_title(client, path):
+    page = client.get(path).text
+
+    assert '<a class="button-link home-link" href="/">Home Page</a>' in page
+    assert "<h1>DoPolitics</h1>" in page
+
+
+def test_the_policy_pages_have_no_view_switch(client):
+    assert 'id="view-switch"' not in client.get("/privacy").text
+
+
+def test_switching_to_bill_search_empties_the_lookup_and_resets_the_address(client):
+    response = client.get("/tiles/view/bills")
+
+    assert response.status_code == 200
+    for section in (CLEARS_OFFICIALS, CLEARS_MEMBER, CLEARS_BILL, SWITCH_SLOT):
+        assert section in response.text
+    assert CLEARS_RESULTS not in response.text
+    page = " ".join(response.text.split())
+    # The new button goes back, and resets the search form it leaves.
+    assert '<button type="reset" form="bill-search-form"' in page
+    assert TO_ADDRESS in page
+
+
+def test_switching_to_the_address_empties_the_search_and_leaves_the_lookup(client):
+    response = client.get("/tiles/view/address")
+
+    assert response.status_code == 200
+    for section in (CLEARS_RESULTS, CLEARS_BILL, SWITCH_SLOT):
+        assert section in response.text
+    assert CLEARS_OFFICIALS not in response.text
+    page = " ".join(response.text.split())
+    assert '<button type="reset" form="address-form"' in page
+    assert TO_BILLS in page
+
+
+def test_there_is_no_third_view(client):
+    assert client.get("/tiles/view/members").status_code == 422
+
+
+def test_officials_tile_switches_to_the_address_view(client, conn, monkeypatch):
+    add(conn, seated(SENATOR_A))
+    geocode_to(monkeypatch, CAPITOL)
+
+    page = " ".join(client.post("/tiles/officials", data=ADDRESS).text.split())
+
+    assert SWITCH_SLOT in page
+    assert TO_BILLS in page
+
+
+def test_officials_tile_message_switches_to_the_address_view_too(client):
+    response = client.post("/tiles/officials", data={"street": "401 S 2nd St"})
+
+    assert response.status_code == 422
+    assert TO_BILLS in " ".join(response.text.split())
+
+
+def test_bill_search_results_switch_to_the_bill_search_view(client, conn):
+    add_members(conn)
+    add_bill(conn, 9999, title="Veterans Benefits Act")
+
+    page = " ".join(search_rows(client, "veterans").split())
+
+    assert "Veterans Benefits Act" in page
+    assert TO_ADDRESS in page
+
+
+def test_an_empty_bill_search_leaves_the_view_alone(client):
+    assert search_rows(client, "") == ""
+
+
+def test_clear_buttons_leave_the_view_alone(client):
+    for path in ("/tiles/clear", "/tiles/bills/clear"):
+        assert 'id="view-switch"' not in client.get(path).text
+
+
 def test_officials_tile_empties_the_member_and_bill_tiles(client, conn, monkeypatch):
     add(conn, seated(SENATOR_A))
     geocode_to(monkeypatch, CAPITOL)
@@ -1629,10 +1723,42 @@ def test_front_page_has_bill_search_that_needs_no_address(client):
     assert 'hx-get="/tiles/bills/search"' in page
     assert 'hx-trigger="input delay:300ms, submit"' in page
     assert '<ul class="votes" id="bill-results"></ul>' in page
+    assert "Look up a bill to see how its politics does you!" in page
+
+
+def test_front_page_lists_the_newest_laws_by_their_better_known_name(client, conn):
+    add_members(conn)
+    add_bill(conn, 9999, actions=[law_action()])
+    add_titles(conn, 9999, [("The Popular Name Act", "popular")])
+    add_bill(conn, 9998, title="Not Law Act")
+
+    page = " ".join(client.get("/").text.split())
+
+    assert "Recently became law" in page
     assert (
-        "Or just look up a bill to see how it affects you or someone you care about!"
-        in page
-    )
+        'hx-get="/tiles/bills/119/hr/9999" hx-target="#bill-tile"'
+        ' hx-swap="innerHTML show:top">The Popular Name Act</button>'
+    ) in page
+    assert "May 9, 2025" in page
+    assert "Not Law Act" not in page
+
+
+def test_front_page_leaves_out_the_laws_list_when_there_are_none(client):
+    assert "Recently became law" not in client.get("/").text
+
+
+def test_a_bill_opened_from_bill_search_switches_to_the_bill_search_view(client, conn):
+    add_members(conn)
+    add_bill(conn)
+
+    assert TO_ADDRESS in " ".join(client.get(BILL).text.split())
+
+
+def test_a_bill_opened_from_a_vote_leaves_the_view_alone(client, conn):
+    add_members(conn)
+    add_bill(conn)
+
+    assert 'id="view-switch"' not in client.get(f"{BILL}?member=T000001").text
 
 
 def test_bill_search_finds_a_bill_by_words_by_its_name_or_by_its_number(client, conn):

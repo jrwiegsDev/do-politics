@@ -3,7 +3,9 @@
   {# A vote on a stored bill opens the bill tile under the other tiles. A
      nomination, or a bill not loaded yet, is plain text. member names whose
      votes these are, so the bill tile can say how they voted. show:top
-     scrolls the page so the top of the bill tile is in view. #}
+     scrolls a phone to the top of the bill tile; on a wide screen the
+     stylesheet's scroll-margin-top moves the page only far enough to show
+     the tile's top. #}
   {% if vote.bill %}
   <button type="button" class="vote-title"
           hx-get="/tiles/bills/{{ vote.bill.congress }}/{{ vote.bill.bill_type }}/{{ vote.bill.bill_number }}?member={{ bioguide_id }}"

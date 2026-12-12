@@ -53,44 +53,101 @@ body {
    and each tile scrolls inside itself. */
 
 /* On a phone the page starts near the top. On a wide screen, before a
-   lookup, it sits lower, with the address tile near the middle; once the
-   officials tile holds anything, the padding shrinks and everything moves
-   up. */
+   lookup or a search, the page is at least a screen tall and its content
+   (the title, the greeting, the two tiles and the footer) sits in the
+   middle of it; once the view switch holds a button, everything starts at
+   the top. A page taller than the screen starts at the top either way. */
 .page {
   max-width: 72rem;
   margin: 0 auto;
   padding: 1.5rem 1rem 2rem;
-  transition: padding-top 0.4s ease;
 }
 
 @media (min-width: 50rem) {
   .page {
-    padding-top: 18vh;
+    padding-top: 2rem;
+  }
+
+  .page:has(#view-switch:empty) {
+    box-sizing: border-box;
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
   }
 }
 
-/* After a lookup, and on the policy pages, the page starts near the top. */
-.page:has(#officials-tile:not(:empty)),
-.page:has(.policy) {
-  padding-top: 2rem;
+/* The header: the title, and on the front page the view switch before it
+   and a link home after it. The title is plain text; the link is how a
+   visitor gets back to the front page as it first loads. On a phone the
+   title takes a row of its own and the two buttons share the row under it.
+   On a wide screen all three share one row: the title in the middle, and
+   each button against it in a side column of the same width, so the title
+   stays centered whichever button is longer. */
+.site-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
 }
 
 .site-header h1 {
-  margin: 0 0 1rem;
+  flex-basis: 100%;
+  order: -1;
+  margin: 0;
   text-align: center;
   font-size: 2rem;
 }
 
-.intro {
-  max-width: 40rem;
-  margin: 0 auto 1.5rem;
-  text-align: center;
-  color: var(--muted);
+/* The front page as it first loads needs no switch and no link home. */
+#view-switch:empty,
+.page:has(#view-switch:empty) .home-link {
+  display: none;
 }
 
-.site-header h1 a {
-  color: inherit;
+@media (min-width: 50rem) {
+  .site-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    column-gap: 1.5rem;
+  }
+
+  .site-header h1 {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  #view-switch {
+    grid-column: 1;
+    grid-row: 1;
+    justify-self: end;
+  }
+
+  .home-link {
+    grid-column: 3;
+    grid-row: 1;
+    justify-self: start;
+  }
+}
+
+/* A link that looks like the outlined buttons (Clear and the view switch). */
+.button-link {
+  display: inline-block;
+  padding: 0.625rem 1rem;
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 1px var(--accent);
+  color: var(--accent);
+  font-weight: 600;
   text-decoration: none;
+}
+
+.intro {
+  max-width: 40rem;
+  margin: 0 auto 2.5rem;
+  text-align: center;
+  color: var(--muted);
 }
 
 .site-footer {
@@ -134,16 +191,32 @@ body {
 
 /* The tiles. One column to start with, in the page's own order: the
    address form, the officials, the member, the bill, then Bill Search. A
-   tile with nothing in it is hidden (.tile:empty below) and takes no room,
-   so with no address looked up Bill Search sits right under the form. Grid
-   items are placed in that order, with no named slots: an empty named slot
-   would still add a gap where its tile would be. */
+   tile with nothing in it is hidden (.tile:empty below) and takes no room.
+   Grid items are placed in that order, with no named slots: an empty named
+   slot would still add a gap where its tile would be. */
 .tiles {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   max-width: 40rem;
   margin: 0 auto;
+}
+
+/* The two views. Before a lookup or a search the view switch is empty, and
+   on a wide screen the address form and Bill Search share a row. An address
+   looked up shows the address view, which hides Bill Search; a search shows
+   the Bill Search view, which hides the address form. The button in the
+   view switch says which view is showing (see _view_switch.html). */
+@media (min-width: 50rem) {
+  .page:has(#view-switch:empty) .tiles {
+    max-width: 64rem;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.page:has([data-current-view="address"]) #search-tile,
+.page:has([data-current-view="bills"]) #address-tile {
+  display: none;
 }
 
 /* A bill opened from Bill Search goes under the search, next to where it
@@ -156,49 +229,51 @@ body {
   order: 1;
 }
 
-/* When the member tile holds anything on a wide screen, the officials and
-   the member share a row and every other tile runs the full width. */
+/* In the address view on a wide screen the tiles run the page's full
+   width: the address form and any bill take a whole row, and the officials
+   and the member share a row, the officials in the narrower column. Before
+   a member is chosen their column is empty, so the officials keep the same
+   place and width when the member opens. */
 @media (min-width: 50rem) {
-  .tiles:has(#member-tile:not(:empty)) {
+  .page:has([data-current-view="address"]) .tiles {
     max-width: none;
     grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
   }
 
-  .tiles:has(#member-tile:not(:empty)) > :not(#officials-tile, #member-tile) {
+  .page:has([data-current-view="address"]) .tiles
+    > :not(#officials-tile, #member-tile) {
     grid-column: 1 / -1;
   }
 }
 
-/* After a lookup the greeting steps aside. On a wide screen the page is
-   laid out to fit one screen: the address form folds into one row, and once
-   a member is chosen the officials and member tiles share a fixed height
-   and scroll inside themselves. When a bill opens from a member's votes,
-   the two above it shrink a little and the bill tile gets most of a screen
-   of its own, since it holds the most reading; the page scrolls down to it.
-   A bill opened from Bill Search sits below the search instead, so the
-   tiles above keep their height. On a short screen
-   the clamp() minimums win. On a phone none of that applies: each tile is
-   as tall as what it holds, and the page scrolls. Fixed heights there left
-   empty space under the officials and let the member's pinned details,
-   taller than the tile on a narrow screen, cover the votes. */
-.page:has(#officials-tile:not(:empty)) .intro {
+/* After a lookup or a search the greeting steps aside. On a wide screen,
+   in the address view, the address form folds into one row, and the
+   officials and member tiles share a fixed height of most of a screen and
+   scroll inside themselves. A bill opens under them (or under Bill Search)
+   and gets most of a screen of its own, since it holds the most reading.
+   On a short screen the clamp() minimums win. On a phone none of that
+   applies: each tile is as tall as what it holds, and the page scrolls.
+   Fixed heights there left empty space under the officials and let the
+   member's pinned details, taller than the tile on a narrow screen, cover
+   the votes. */
+.page:has(#view-switch:not(:empty)) .intro {
   display: none;
 }
 
 @media (min-width: 50rem) {
-  .tiles:has(#officials-tile:not(:empty)) #address-tile form {
+  .page:has([data-current-view="address"]) #address-tile form {
     grid-template-columns:
       minmax(0, 3fr) minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1.5fr)
       auto;
     align-items: end;
   }
 
-  .tiles:has(#officials-tile:not(:empty)) #address-tile .field-street,
-  .tiles:has(#officials-tile:not(:empty)) #address-tile .form-actions {
+  .page:has([data-current-view="address"]) #address-tile .field-street,
+  .page:has([data-current-view="address"]) #address-tile .form-actions {
     grid-column: auto;
   }
 
-  .tiles:has(#officials-tile:not(:empty)) #address-tile .hint {
+  .page:has([data-current-view="address"]) #address-tile .hint {
     display: none;
   }
 }
@@ -210,22 +285,38 @@ body {
      long, and the list grows as more offices are added. A short list, such
      as a state not loaded yet, leaves no empty space under it. */
   .tiles:has(#member-tile:empty) #officials-tile {
-    max-height: clamp(18rem, 62vh, 44rem);
+    max-height: clamp(20rem, 72vh, 54rem);
   }
 
   .tiles:has(#member-tile:not(:empty)) #officials-tile,
   .tiles:has(#member-tile:not(:empty)) #member-tile {
-    height: clamp(18rem, 62vh, 44rem);
-  }
-
-  .tiles:has(#bill-tile [data-opened-from="votes"]) #officials-tile,
-  .tiles:has(#bill-tile [data-opened-from="votes"]) #member-tile {
-    height: clamp(22rem, 55vh, 40rem);
+    height: clamp(20rem, 72vh, 54rem);
   }
 
   #bill-tile {
     height: clamp(20rem, 70vh, 52rem);
   }
+
+  /* Where the page scrolls when a tile opens. Each name and bill button
+     asks for show:top, which the browser carries out by bringing the tile's
+     top to the top of the screen, less its scroll-margin-top. On a phone
+     that margin is 0, so the page scrolls to the new tile, far below the
+     list it was chosen from. On a wide screen the member tile is already in
+     view beside the officials, and a bill from Bill Search right under the
+     search, so a margin of a whole screen leaves the page where it is (the
+     browser never scrolls above the top of the page). A bill from a
+     member's votes opens under the two tall tiles, so its margin brings its
+     top up to a little past the middle of the screen: the page moves just
+     enough to show that it opened, and the member's votes stay in view. */
+  #member-tile,
+  #bill-tile:has([data-opened-from="search"]) {
+    scroll-margin-top: 100vh;
+  }
+
+  #bill-tile:has([data-opened-from="votes"]) {
+    scroll-margin-top: 55vh;
+  }
+
   #officials-tile,
   #member-tile,
   #bill-tile {
@@ -301,6 +392,80 @@ body {
   margin: 0 0 0.75rem;
   font-size: 1.125rem;
   font-weight: 600;
+  text-align: center;
+}
+
+/* The newest laws, under Bill Search's fields until something is searched.
+   Once the results list holds anything (a search, a topic, or "No bills
+   match"), the results take their place. */
+.recent-laws {
+  margin-top: 0.5rem;
+}
+
+.recent-laws h2 {
+  margin: 0 0 0.25rem;
+  font-size: 1rem;
+}
+
+.recent-laws ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* One line a law: the name takes the room left by the date, and a name too
+   long for it ends in an ellipsis. */
+.recent-laws li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.75rem;
+  padding: 0.125rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.recent-laws .vote-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.recent-law-date {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+#search-tile:has(#bill-results:not(:empty)) .recent-laws {
+  display: none;
+}
+
+/* On a wide screen, while Bill Search sits beside the address form, the
+   form sets the row's height and the laws fill what is left of Bill
+   Search's tile, scrolling inside it if they do not fit. contain: size
+   tells the browser to size the tile as if it were empty, so its list
+   never makes the row taller; the grid then stretches it to the form's
+   height. */
+@media (min-width: 50rem) {
+  .page:has(#view-switch:empty) #search-tile {
+    contain: size;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .page:has(#view-switch:empty) .recent-laws {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .page:has(#view-switch:empty) .recent-laws ul {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
 }
 
 /* Bill Search's results take no room until something is typed. On a wide

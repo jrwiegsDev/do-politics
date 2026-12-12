@@ -1,0 +1,26 @@
+{# The button left of the title that switches between the two views: the
+   address lookup (the address form and the tiles it opens) and Bill Search.
+   It arrives out of band, inside the answers that change the view, into the
+   #view-switch slot in the header; until then the slot is empty, both tiles
+   sit side by side, and the Home Page link is hidden. data-current-view
+   says which view is showing, and the stylesheet hides the other view's
+   tile by it.
+
+   Each button is a reset button for the form it leaves, through the form
+   attribute, so the words typed there are cleared the way that form's own
+   Clear button clears them. HTMX asks the server for that view's tiles
+   emptied and the other button; hx-swap="none" puts nothing in a target,
+   and the request carries nothing typed. #}
+{% macro view_switch(current) -%}
+<div id="view-switch" hx-swap-oob="innerHTML">
+  {% if current == "address" %}
+  <button type="reset" form="address-form" class="view-switch-button"
+          data-current-view="address"
+          hx-get="/tiles/view/bills" hx-swap="none">Search Congressional Bills</button>
+  {% else %}
+  <button type="reset" form="bill-search-form" class="view-switch-button"
+          data-current-view="bills"
+          hx-get="/tiles/view/address" hx-swap="none">Address Lookup</button>
+  {% endif %}
+</div>
+{%- endmacro %}

@@ -1,3 +1,4 @@
+{% from "_view_switch.html" import view_switch %}
 {# data-opened-from says where the bill was opened: the stylesheet puts a
    bill opened from Bill Search under the search, and one opened from a
    member's votes under the member. #}
@@ -122,3 +123,9 @@
   <a href="{{ bill.source_url }}" rel="noopener" target="_blank">Read the bill on Congress.gov<span class="visually-hidden"> (opens in a new tab)</span></a>
   {% endif %}
 </p>
+{# Out of band: a bill opened from Bill Search, including one of the recent
+   laws listed before anything is searched, switches the page to the Bill
+   Search view, so it opens under the search at the search's width. #}
+{% if opened_from == "search" %}
+{{ view_switch("bills") }}
+{% endif %}

@@ -1,8 +1,10 @@
+{% from "_view_switch.html" import view_switch %}
 {% for bill in bills %}
 <li class="vote">
-  {# Choosing a bill opens the bill tile under the other tiles, the same as
-     choosing a vote does, but with no member, so it has no "How they
-     voted" section. show:top scrolls the page to the top of the bill tile. #}
+  {# Choosing a bill opens the bill tile under Bill Search, the same tile a
+     vote opens, but with no member, so it has no "How they voted" section.
+     show:top scrolls a phone to the top of the bill tile; on a wide screen
+     the stylesheet's scroll-margin-top keeps the page where it is. #}
   <button type="button" class="vote-title"
           hx-get="/tiles/bills/{{ bill.congress }}/{{ bill.bill_type }}/{{ bill.bill_number }}"
           hx-target="#bill-tile" hx-swap="innerHTML show:top">{{ bill.title }}</button>
@@ -32,3 +34,6 @@
           hx-target="closest li" hx-swap="outerHTML">Show more bills</button>
 </li>
 {% endif %}
+{# Out of band: a search switches the page to the Bill Search view, which
+   hides the address form behind the button left of the title. #}
+{{ view_switch("bills") }}

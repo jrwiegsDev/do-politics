@@ -1,0 +1,12 @@
+{% from "_view_switch.html" import view_switch %}
+{# The view switch's answer. Going to Bill Search empties every tile the
+   address opened, as the address form's Clear does; going back to the
+   address lookup empties Bill Search's results and the bill tile, as its
+   Clear does. The button for the other view replaces this one. #}
+{% if view == "bills" %}
+{% include "_clear_all.html" %}
+{{ view_switch("bills") }}
+{% else %}
+{% include "_clear_search.html" %}
+{{ view_switch("address") }}
+{% endif %}
