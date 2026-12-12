@@ -353,6 +353,34 @@ def test_a_bill_opened_from_search_and_from_a_members_votes_count_apart(client, 
     assert views(conn) == [(9999, "search", 1), (9999, "votes", 2)]
 
 
+def test_a_bill_opened_from_the_recent_laws_counts_apart_from_search(client, conn):
+    add_members(conn)
+    add_bill(conn, 9999)
+
+    client.get(BILL)
+    client.get(BILL, params={"from": "recent"})
+    client.get(BILL, params={"from": "recent"})
+
+    assert views(conn) == [(9999, "recent", 2), (9999, "search", 1)]
+
+
+def test_a_member_s_vote_counts_as_votes_even_marked_recent(client, conn):
+    add_members(conn)
+    add_bill(conn, 9999)
+
+    client.get(BILL, params={"member": "T000001", "from": "recent"})
+
+    assert views(conn) == [(9999, "votes", 1)]
+
+
+def test_any_other_from_is_refused_and_not_counted(client, conn):
+    add_members(conn)
+    add_bill(conn, 9999)
+
+    assert client.get(BILL, params={"from": "elsewhere"}).status_code == 422
+    assert views(conn) == []
+
+
 def test_a_bill_not_in_our_records_is_not_counted(client, conn):
     response = client.get("/tiles/bills/119/hr/4242")
 
