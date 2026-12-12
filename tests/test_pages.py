@@ -1736,7 +1736,7 @@ def test_front_page_lists_the_newest_laws_by_their_better_known_name(client, con
 
     assert "Recently became law" in page
     assert (
-        'hx-get="/tiles/bills/119/hr/9999" hx-target="#bill-tile"'
+        'hx-get="/tiles/bills/119/hr/9999?from=recent" hx-target="#bill-tile"'
         ' hx-swap="innerHTML show:top">The Popular Name Act</button>'
     ) in page
     assert "May 9, 2025" in page
@@ -1752,6 +1752,16 @@ def test_a_bill_opened_from_bill_search_switches_to_the_bill_search_view(client,
     add_bill(conn)
 
     assert TO_ADDRESS in " ".join(client.get(BILL).text.split())
+
+
+def test_a_recent_law_opens_like_a_search_result(client, conn):
+    add_members(conn)
+    add_bill(conn)
+
+    page = " ".join(client.get(BILL, params={"from": "recent"}).text.split())
+
+    assert 'data-opened-from="search"' in page
+    assert TO_ADDRESS in page
 
 
 def test_a_bill_opened_from_a_vote_leaves_the_view_alone(client, conn):

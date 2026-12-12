@@ -104,8 +104,9 @@
     <ul class="votes" id="bill-results"></ul>
     {# The newest laws, so the tile has something to choose before anything
        is typed: one line each, the name it is best known by and the day it
-       became law. Each opens the bill tile the way a search result does;
-       title holds the whole name for a line cut short. The stylesheet hides
+       became law. Each opens the bill tile the way a search result does, with
+       ?from=recent so the day's totals count it apart; title holds the
+       whole name for a line cut short. The stylesheet hides
        the list once the results list holds anything. #}
     {% if recent_laws %}
     <section class="recent-laws" aria-labelledby="recent-laws-heading">
@@ -115,7 +116,7 @@
         {% set name = bill.known_as or bill.title %}
         <li>
           <button type="button" class="vote-title" title="{{ name }}"
-                  hx-get="/tiles/bills/{{ bill.congress }}/{{ bill.bill_type }}/{{ bill.bill_number }}"
+                  hx-get="/tiles/bills/{{ bill.congress }}/{{ bill.bill_type }}/{{ bill.bill_number }}?from=recent"
                   hx-target="#bill-tile" hx-swap="innerHTML show:top">{{ name }}</button>
           <span class="recent-law-date">{{ bill.became_law_on | long_date }}</span>
         </li>

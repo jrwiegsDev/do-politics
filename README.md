@@ -755,7 +755,7 @@ The pages are built on the server by the same FastAPI app that serves the API, s
 | `GET` | `/tiles/state-officials/{person_id}` | The office tile for a state official (their Open States or state-officeholders id): title, district, party, time in office, contact details, "What this office does" and "How this reaches you", "When you get a say", "How you can Do Politics" (the office's action links) and sources; it empties the bill slot |
 | `GET` | `/tiles/members/{bioguide_id}/votes?topic=&q=&offset=` | More vote rows, for "show more", a chosen topic or a search |
 | `GET` | `/tiles/bills/search?q=&topic=&offset=` | Bill Search result rows: the bills a search and topic find, twenty at a time, laws first, then bills with a roll call, then the best title matches, then bills found only by their summary; a topic alone lists that topic's bills, and with neither nothing is returned |
-| `GET` | `/tiles/bills/{congress}/{bill_type}/{bill_number}` | The bill tile: sponsor, dates, latest action, how the member it was opened from voted (`?member=`), how each party voted, how the bill moved, the approved plain-language summary if there is one, the official summaries and a link to Congress.gov |
+| `GET` | `/tiles/bills/{congress}/{bill_type}/{bill_number}` | The bill tile: sponsor, dates, latest action, how the member it was opened from voted (`?member=`; `?from=recent` marks an open from the newest-laws list, for the daily totals only), how each party voted, how the bill moved, the approved plain-language summary if there is one, the official summaries and a link to Congress.gov |
 
 The page is made of tiles. Submitting the address does not load a new page: HTMX posts the form, the server answers with the HTML for one tile, and HTMX puts it into the page. The page routes call the same functions as the JSON endpoints (`geocode`, then `lookup`), so the API and the page cannot disagree. When an address can't be resolved, the tile holds a plain message and the response carries the same status code `/lookup` would give.
 
@@ -792,7 +792,7 @@ The site keeps running daily totals of how it is used, to measure its reach and 
 | Table | One row per | Counts |
 |---|---|---|
 | `lookup_counts` | day, outcome, state | Address lookups. The outcome is `found`, `not_found` (the Census couldn't place the address), `no_district`, `unavailable` (the Census was down), `rate_limited` or `invalid` (the form was incomplete). Only a found lookup has a state; a database rule refuses a state on any other outcome. |
-| `bill_view_counts` | day, bill, where it was opened from | Bill tiles opened, from Bill Search (`search`) or from a member's votes (`votes`, the link carries `?member=`). |
+| `bill_view_counts` | day, bill, where it was opened from | Bill tiles opened, from Bill Search's results (`search`), from its list of the newest laws (`recent`, the link carries `?from=recent`), or from a member's votes (`votes`, the link carries `?member=`). Counts before 2026-12-12 have no `recent`: opens from that list were counted as `search`. |
 | `search_counts` | day | Bill Search requests, and how many found nothing. |
 | `states` | state | The 56 places with a seat in Congress, with the Census Bureau's region and division (the five territories are labeled `Territories`), so counts roll up to regions in SQL. |
 

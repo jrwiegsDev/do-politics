@@ -21,7 +21,9 @@ CENTRAL = ZoneInfo("America/Chicago")
 Outcome = Literal[
     "found", "not_found", "no_district", "unavailable", "rate_limited", "invalid"
 ]
-OpenedFrom = Literal["search", "votes"]
+# Where a bill tile was opened from: Bill Search's results, its list of the
+# newest laws, or a member's votes.
+OpenedFrom = Literal["search", "recent", "votes"]
 
 COUNT_LOOKUP_SQL = """
 INSERT INTO lookup_counts (day, outcome, state_fips, lookups)

@@ -36,7 +36,7 @@ from app.pay import (
 from app.search import MAX_LENGTH, read_search
 from app.service import service_lines
 from app.state_officials import find_state_official, members, source_links
-from app.usage import count_bill_view, count_lookup, count_search
+from app.usage import OpenedFrom, count_bill_view, count_lookup, count_search
 from app.votes import find_attendance, find_policy_areas, find_recent_votes
 from ingest.congress import bill_label, ordinal, today_in_washington
 from ingest.states import NAME_BY_FIPS
@@ -445,19 +445,28 @@ def bill_tile(
     bill_type: BillType,
     bill_number: Annotated[int, Path(ge=1)],
     member: Annotated[str | None, Query(pattern=r"^[A-Z]\d{6}$")] = None,
+    opened_from_list: Annotated[Literal["recent"] | None, Query(alias="from")] = None,
 ) -> HTMLResponse:
     """Return the bill tile: the bill, where it stands, and its official summaries.
 
     Opened from a member's votes, it names that member, so the tile also
-    says how they voted on the bill.
+    says how they voted on the bill. ?from=recent marks a bill opened from
+    Bill Search's list of the newest laws, so its view is counted apart from
+    a search result's; on the page it opens the same way.
     """
     bill = find_bill(conn, congress, bill_type, bill_number)
     if bill is None:
         return message(request, "That bill is not in our records yet.", 404)
 
-    # A member's vote rows link here with ?member=; Bill Search links without it.
-    opened_from = "votes" if member else "search"
-    count_bill_view(conn, congress, bill_type, bill_number, opened_from)
+    # A member's vote rows link here with ?member=; Bill Search's results
+    # link without it, and its list of the newest laws adds ?from=recent.
+    # opened_from places the tile and picks the view; counted_as is only
+    # for the daily totals.
+    opened_from: OpenedFrom = "votes" if member else "search"
+    counted_as: OpenedFrom = (
+        "recent" if opened_from_list and not member else opened_from
+    )
+    count_bill_view(conn, congress, bill_type, bill_number, counted_as)
 
     official = find_official(conn, member) if member else None
     member_votes = (
