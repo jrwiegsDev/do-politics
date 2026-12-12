@@ -25,7 +25,7 @@ DoPolitics is openly progressive. This page says how the site writes about bills
 - We bring the facts to you. We name the office's duties rather than telling you they are in the constitution or on another website.
 - When a body has more than one member, we say how many, from our office data, which cites its own official sources. When a vote needs a share of all the members, we give the number it takes: two-thirds of 100 members is 67.
 - Every sentence says something particular to this office. We don't repeat ourselves, and we leave out lines that would be true of any office.
-- We keep it short: at most three plain sentences and 100 words for each part, in everyday words, with no legal jargon left unexplained.
+- We keep it short: at most three plain sentences and about 100 words for each part, in everyday words, with no legal jargon left unexplained.
 
 ## Corrections
 
