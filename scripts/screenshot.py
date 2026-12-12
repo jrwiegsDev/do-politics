@@ -1,9 +1,9 @@
 """Take the screenshot used in the README and on the portfolio card.
 
-Opens the site in a real Chromium, looks up the Illinois State Capitol
-(its members of Congress and state officials), opens Senator Tammy
-Duckworth's tile and saves the whole page as a PNG, from the title to the
-footer's links.
+Opens the site in a real Chromium in dark mode, looks up the Illinois
+State Capitol (its members of Congress and state officials), opens Senator
+Tammy Duckworth's tile and saves the whole page as a PNG, from the title to
+the footer's links.
 
 Run it while the dev server is up, or point it at the live site:
     uv run python scripts/screenshot.py
@@ -28,6 +28,10 @@ def main() -> None:
         page = browser.new_page(
             viewport={"width": 1280, "height": 800},
             device_scale_factor=2,
+            # Joe's pick (2026-12-12): the site's dark colors, to match the
+            # portfolio's dark theme. The stylesheet follows the browser's
+            # prefers-color-scheme, which this sets.
+            color_scheme="dark",
         )
         page.goto(args.base_url)
 
@@ -48,8 +52,9 @@ def main() -> None:
         expect(member.get_by_role("heading", name="Votes")).to_be_visible()
         page.wait_for_load_state("networkidle")
 
-        # The whole page, not just the window: with Bill Search under the
-        # address form, the title and the footer no longer fit in one window.
+        # The whole page, not just the window: the officials and member
+        # tiles take most of a window's height, so the title and the footer
+        # do not both fit in one.
         page.screenshot(path=OUTPUT, full_page=True)
         browser.close()
 
