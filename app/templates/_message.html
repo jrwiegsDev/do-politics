@@ -1,4 +1,8 @@
+{% from "_view_switch.html" import view_switch %}
 <p class="message" role="status">{{ text }}</p>
+{# clear_tiles marks the officials tile's answers: they empty the tiles a
+   past address opened and switch the page to the address view. #}
 {% if clear_tiles %}
 {% include "_clear_tiles.html" %}
+{{ view_switch("address") }}
 {% endif %}

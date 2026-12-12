@@ -1,5 +1,6 @@
 {% from "_photo.html" import photo %}
 {% from "_party.html" import party_label %}
+{% from "_view_switch.html" import view_switch %}
 
 {# A state official's row. Choosing the name opens their office tile in the
    member slot, as a member of Congress's name opens theirs. A placeholder
@@ -18,7 +19,10 @@
 
 <h2>{{ district.name }}</h2>
 {# Choosing a name asks the server for that member's tile and puts it in the
-   member slot. The officials tile itself stays where it is. #}
+   member slot. The officials tile itself stays where it is. show:top
+   scrolls a phone down to the member tile; on a wide screen, where it opens
+   beside the officials, the stylesheet's scroll-margin-top keeps the page
+   where it is. #}
 <div class="officials">
   <h3>In Congress</h3>
   <ul>
@@ -108,3 +112,6 @@
 </div>
 
 {% include "_clear_tiles.html" %}
+{# Out of band: an address looked up switches the page to the address view,
+   which hides Bill Search behind the button left of the title. #}
+{{ view_switch("address") }}

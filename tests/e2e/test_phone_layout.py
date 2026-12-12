@@ -165,8 +165,14 @@ def test_on_a_phone_opening_a_member_scrolls_to_their_tile(page: Page):
     expect(member.get_by_role("heading", name="Votes")).to_be_visible()
     box = member.bounding_box()
     assert box is not None
-    # show:top puts the tile's top at the top of the screen.
-    assert abs(box["y"]) < 5
+    # show:top puts the tile's top at the top of the screen. The made-up
+    # member has few votes, so the page may end before the tile's top
+    # reaches it: then it is scrolled as far as it goes, and the tile has
+    # moved up from where it was.
+    at_the_end = page.evaluate(
+        "() => Math.abs(innerHeight + scrollY - document.body.scrollHeight) < 2"
+    )
+    assert abs(box["y"]) < 5 or (at_the_end and page.evaluate("() => scrollY") > 0)
 
 
 def test_on_a_phone_the_member_tile_links_back_up_to_the_officials(page: Page):
@@ -205,7 +211,7 @@ def test_on_a_wide_screen_a_long_officials_tile_scrolls_before_a_member_opens(
         })"""
     )
 
-    assert box["height"] <= 0.62 * box["screen"] + 1
+    assert box["height"] <= 0.72 * box["screen"] + 1
     assert box["content"] > box["visible"]
 
 

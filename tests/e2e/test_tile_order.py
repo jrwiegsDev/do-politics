@@ -1,14 +1,15 @@
 """Browser tests: the order of the tiles down the page.
 
-The tiles an address opens come first and Bill Search after them, so a
-lookup reads top to bottom. A bill appears next to where it was opened:
-under the member from a vote, under Bill Search from a search. With no
-address, Bill Search sits right under the address form. The order is set by
-the stylesheet, so only a browser can check it.
+Before a lookup or a search, the address form and Bill Search share a row on
+a wide screen and stack on a phone. An address looked up shows its tiles
+under the form, without Bill Search; a search shows Bill Search and its bill,
+without the form. A bill appears next to where it was opened: under the
+member from a vote, under Bill Search from a search. The order is set by the
+stylesheet, so only a browser can check it.
 """
 
 import pytest
-from playwright.sync_api import Page, ViewportSize, expect
+from playwright.sync_api import FloatRect, Page, ViewportSize, expect
 
 pytestmark = pytest.mark.usefixtures("illinois_officials", "census_finds_the_capitol")
 
@@ -52,43 +53,56 @@ def open_from_search(page: Page) -> None:
     expect(page.locator("#bill-tile")).to_contain_text("Does a thing.")
 
 
+def tile_box(page: Page, tile: str) -> FloatRect:
+    box = page.locator(f"#{tile}").bounding_box()
+    assert box is not None
+    return box
+
+
+def test_on_a_wide_screen_the_form_and_bill_search_start_side_by_side(page: Page):
+    page.set_viewport_size(WIDE)
+    page.goto("/")
+
+    address = tile_box(page, "address-tile")
+    search = tile_box(page, "search-tile")
+    assert address["y"] == search["y"]
+    assert address["x"] + address["width"] < search["x"]
+
+
+def test_on_a_phone_the_form_and_bill_search_start_stacked(page: Page):
+    page.set_viewport_size(PHONE)
+    page.goto("/")
+
+    assert page.evaluate(TILES_TOP_DOWN) == ["address-tile", "search-tile"]
+    assert page.evaluate(GAPS) == [GAP]
+
+
 @pytest.mark.parametrize("size", [PHONE, WIDE], ids=["phone", "wide"])
-def test_with_no_address_bill_search_and_its_bill_follow_the_form(
+def test_a_search_shows_bill_search_and_its_bill_without_the_form(
     page: Page, size: ViewportSize
 ):
     page.set_viewport_size(size)
     page.goto("/")
-    assert page.evaluate(TILES_TOP_DOWN) == ["address-tile", "search-tile"]
 
     open_from_search(page)
 
-    assert page.evaluate(TILES_TOP_DOWN) == [
-        "address-tile",
-        "search-tile",
-        "bill-tile",
-    ]
-    assert page.evaluate(GAPS) == [GAP, GAP]
+    assert page.evaluate(TILES_TOP_DOWN) == ["search-tile", "bill-tile"]
+    assert page.evaluate(GAPS) == [GAP]
 
 
 @pytest.mark.parametrize("size", [PHONE, WIDE], ids=["phone", "wide"])
-def test_after_a_lookup_bill_search_comes_after_the_officials(
+def test_a_lookup_shows_the_officials_under_the_form_without_bill_search(
     page: Page, size: ViewportSize
 ):
     look_up_the_capitol(page, size)
 
-    assert page.evaluate(TILES_TOP_DOWN) == [
-        "address-tile",
-        "officials-tile",
-        "search-tile",
-    ]
-    # An empty member or bill tile leaves no extra space above the search.
-    assert page.evaluate(GAPS) == [GAP, GAP]
+    assert page.evaluate(TILES_TOP_DOWN) == ["address-tile", "officials-tile"]
+    # An empty member or bill tile leaves no extra space under the officials.
+    assert page.evaluate(GAPS) == [GAP]
 
 
 @pytest.mark.parametrize("size", [PHONE, WIDE], ids=["phone", "wide"])
-def test_a_bill_from_a_vote_sits_under_the_member_above_bill_search(
-    page: Page, size: ViewportSize
-):
+def test_a_bill_from_a_vote_sits_under_the_member(page: Page, size: ViewportSize):
     look_up_the_capitol(page, size)
     page.get_by_role("button", name="Casey Rep").click()
 
@@ -97,36 +111,45 @@ def test_a_bill_from_a_vote_sits_under_the_member_above_bill_search(
 
     order = page.evaluate(TILES_TOP_DOWN)
     assert order.index("member-tile") < order.index("bill-tile")
-    assert order.index("bill-tile") < order.index("search-tile")
-
-
-@pytest.mark.parametrize("size", [PHONE, WIDE], ids=["phone", "wide"])
-def test_a_bill_from_a_search_sits_under_bill_search(page: Page, size: ViewportSize):
-    look_up_the_capitol(page, size)
-    page.get_by_role("button", name="Casey Rep").click()
-
-    open_from_search(page)
-
-    order = page.evaluate(TILES_TOP_DOWN)
-    assert order[-2:] == ["search-tile", "bill-tile"]
-    assert order.index("member-tile") < order.index("search-tile")
+    assert "search-tile" not in order
 
 
 def member_tile_height(page: Page) -> int:
     return page.evaluate("() => document.querySelector('#member-tile').clientHeight")
 
 
-def test_a_bill_from_a_search_leaves_the_member_tile_its_full_height(page: Page):
+def test_on_a_wide_screen_choosing_a_member_leaves_the_page_where_it_is(page: Page):
+    look_up_the_capitol(page, WIDE)
+
+    page.get_by_role("button", name="Casey Rep").click()
+
+    expect(page.locator("#member-tile")).to_contain_text("Votes")
+    assert page.evaluate("() => scrollY") == 0
+
+
+def test_on_a_wide_screen_a_bill_from_a_vote_scrolls_just_into_view(page: Page):
     look_up_the_capitol(page, WIDE)
     page.get_by_role("button", name="Casey Rep").click()
     expect(page.locator("#member-tile")).to_contain_text("Votes")
     full = member_tile_height(page)
 
-    open_from_search(page)
-    assert member_tile_height(page) == full
-
-    # A bill from a vote sits right under the member, so the tiles above it
-    # give it room.
     page.locator("#member-tile").get_by_role("button", name="Example Act").click()
     expect(page.locator("#bill-tile [data-opened-from='votes']")).to_be_attached()
-    assert member_tile_height(page) < full
+
+    # The tiles above keep their height, and the page moves only far enough
+    # to bring the bill's top a little past the middle of the screen.
+    assert member_tile_height(page) == full
+    assert page.evaluate("() => scrollY") > 0
+    top = tile_box(page, "bill-tile")["y"]
+    assert WIDE["height"] * 0.5 < top < WIDE["height"] * 0.6
+
+
+def test_on_a_wide_screen_a_bill_from_bill_search_leaves_the_page_where_it_is(
+    page: Page,
+):
+    page.set_viewport_size(WIDE)
+    page.goto("/")
+
+    open_from_search(page)
+
+    assert page.evaluate("() => scrollY") == 0

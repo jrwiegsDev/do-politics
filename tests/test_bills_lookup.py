@@ -3,9 +3,18 @@
 from datetime import date
 
 import pytest
-from helpers import action, add_bill, add_generated, add_members, add_vote, summary
+from helpers import (
+    action,
+    add_bill,
+    add_generated,
+    add_members,
+    add_titles,
+    add_vote,
+    introduced,
+    summary,
+)
 
-from app.bills import find_bill
+from app.bills import find_bill, find_recent_laws
 
 INTRODUCED = summary("00", date(2025, 1, 15), "Introduced in House", "As introduced.")
 PASSED = summary("36", date(2025, 3, 2), "Passed House", "As passed.")
@@ -451,3 +460,56 @@ def test_only_the_bill_asked_for_brings_its_actions(conn):
     texts = [a["action_text"] for a in stored(conn)["actions"]]
 
     assert texts == ["Introduced in House"]
+
+
+# The newest laws, listed under Bill Search before anything is searched.
+
+
+def signed(on: date, source: str = "Library of Congress") -> dict:
+    """Build a BecameLaw action on the given day."""
+    return action(1, on, "Became Public Law.", source=source, action_type="BecameLaw")
+
+
+def test_recent_laws_are_newest_first_and_leave_out_bills_not_law(conn):
+    add_members(conn)
+    add_bill(
+        conn, 1, title="Older Act", actions=[introduced(), signed(date(2025, 3, 1))]
+    )
+    add_bill(
+        conn, 2, title="Newer Act", actions=[introduced(), signed(date(2026, 9, 1))]
+    )
+    add_bill(conn, 3, title="Not Law Act")
+
+    laws = find_recent_laws(conn, 5)
+
+    assert [law["title"] for law in laws] == ["Newer Act", "Older Act"]
+    assert laws[0]["became_law_on"] == date(2026, 9, 1)
+
+
+def test_a_law_recorded_by_two_sources_is_listed_once(conn):
+    add_members(conn)
+    both = [
+        introduced(),
+        signed(date(2026, 9, 1)),
+        {**signed(date(2026, 9, 1), source="House floor actions"), "position": 2},
+    ]
+    add_bill(conn, 1, title="Twice Act", actions=both)
+
+    assert [law["title"] for law in find_recent_laws(conn, 5)] == ["Twice Act"]
+
+
+def test_recent_laws_stop_at_the_limit_and_carry_the_better_known_name(conn):
+    add_members(conn)
+    for number in (1, 2, 3):
+        add_bill(
+            conn,
+            number,
+            title=f"Act {number}",
+            actions=[introduced(), signed(date(2026, 9, number))],
+        )
+    add_titles(conn, 3, [("The Popular Name Act", "popular")])
+
+    laws = find_recent_laws(conn, 2)
+
+    assert [law["bill_number"] for law in laws] == [3, 2]
+    assert laws[0]["known_as"] == "The Popular Name Act"

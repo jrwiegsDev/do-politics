@@ -3,7 +3,7 @@
 from collections import Counter
 from datetime import date, datetime
 from pathlib import Path as FilePath
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
@@ -21,6 +21,7 @@ from app.bills import (
     find_bill,
     find_bill_topics,
     find_member_votes,
+    find_recent_laws,
     search_bills,
 )
 from app.deps import Conn, lookup_wait
@@ -52,6 +53,10 @@ CONTACT_EMAIL = "contact@dopolitics.org"
 EASTERN = ZoneInfo("America/New_York")
 
 BioguideId = Annotated[str, Path(pattern=r"^[A-Z]\d{6}$")]
+
+# How many of the newest laws Bill Search lists before anything is searched.
+# Beside the address form the list scrolls inside the room the form leaves.
+RECENT_LAWS = 5
 
 router = APIRouter(default_response_class=HTMLResponse, include_in_schema=False)
 templates = Jinja2Templates(directory=FilePath(__file__).parent / "templates")
@@ -154,8 +159,9 @@ def message(
 ) -> HTMLResponse:
     """Return a one-line message to show in place of a tile.
 
-    With clear_tiles, the member and bill tiles are emptied as well. The
-    officials tile asks for that, because a new address makes them stale.
+    With clear_tiles, the member and bill tiles are emptied as well, and the
+    page switches to the address view. The officials tile asks for that,
+    because a new address makes them stale.
     """
     context = {"text": text, "clear_tiles": clear_tiles}
     return templates.TemplateResponse(
@@ -169,9 +175,14 @@ def message(
 def index(request: Request, conn: Conn) -> HTMLResponse:
     """Return the whole page: the greeting, the address tile and Bill Search.
 
-    Bill Search's topic dropdown lists the topics of the stored bills.
+    Bill Search's topic dropdown lists the topics of the stored bills, and
+    under it, until something is searched, are the bills that most recently
+    became law.
     """
-    context = {"topics": find_bill_topics(conn)}
+    context = {
+        "topics": find_bill_topics(conn),
+        "recent_laws": find_recent_laws(conn, RECENT_LAWS),
+    }
     return templates.TemplateResponse(request, "index.html", context)
 
 
@@ -223,6 +234,17 @@ def clear_tiles(request: Request) -> HTMLResponse:
 def clear_bill_search(request: Request) -> HTMLResponse:
     """Return Bill Search's results and the bill tile emptied, for its Clear button."""
     return templates.TemplateResponse(request, "_clear_search.html")
+
+
+@router.get("/tiles/view/{view}")
+def switch_view(request: Request, view: Literal["address", "bills"]) -> HTMLResponse:
+    """Return the tiles of the view being left emptied, and the other view's button.
+
+    The view switch at the top left asks for this. Going to Bill Search
+    empties the officials, member and bill tiles; going back to the address
+    lookup empties Bill Search's results and the bill tile.
+    """
+    return templates.TemplateResponse(request, "_switch_view.html", {"view": view})
 
 
 @router.post("/tiles/officials")

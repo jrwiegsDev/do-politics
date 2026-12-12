@@ -18,7 +18,13 @@
 <body>
   <div class="page">
     <header class="site-header">
-      <h1><a href="/">DoPolitics</a></h1>
+      {# The front page puts its view switch here, before the title. #}
+      {% block header_start %}{% endblock %}
+      <h1>DoPolitics</h1>
+      {# The way back to the front page as it first loads. The title is not a
+         link: a button that says where it goes is easier to find. The front
+         page hides it until a lookup or a search. #}
+      <a class="button-link home-link" href="/">Home Page</a>
     </header>
     {% block content %}{% endblock %}
     <footer class="site-footer">

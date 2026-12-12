@@ -1,11 +1,18 @@
 {% extends "base.html" %}
 
+{# The view switch's slot (see _view_switch.html). It holds nothing at all,
+   not even a space, until an address is looked up or a bill searched: while
+   it is empty, the address form and Bill Search sit side by side. #}
+{% block header_start %}<div id="view-switch"></div>{% endblock %}
+
 {% block content %}
 <section class="intro">
   <p>
     Politics does all of us, whether any of us "do politics" or not. Don't
-    believe me? Enter your address to look up how your elected officials have
-    voted on legislation that has most definitely affected you in some way.
+    believe me? Enter your address to see everyone elected to hold power over
+    where you live, from Congress to your statehouse, courts and boards, what
+    each of those offices does, and how your members of Congress have voted
+    on legislation that has most definitely affected you in some way.
   </p>
 </section>
 
@@ -15,7 +22,7 @@
   <section class="tile" id="address-tile">
     {# method and action are the fallback if the script does not load. The
        default method is GET, which would put the address in the URL. #}
-    <form method="post" action="/tiles/officials"
+    <form id="address-form" method="post" action="/tiles/officials"
           hx-post="/tiles/officials" hx-target="#officials-tile" hx-swap="innerHTML">
       {# The autocomplete values tell the browser which saved detail belongs
          in each field, so it can fill all four without any outside service. #}
@@ -58,19 +65,18 @@
   <section class="tile" id="officials-tile"></section>
   <section class="tile" id="member-tile"></section>
   <section class="tile" id="bill-tile"></section>
-  {# Bill Search works with or without an address, and works like the
-     member's vote search: typing or choosing a topic asks the server for the
-     matching bills and puts them in the list below. hx-include sends both
-     fields together; the delay waits until typing pauses, and submit as a
-     trigger keeps Enter from reloading the page. Choosing a bill opens the
-     bill tile. The list holds nothing until something is typed or a topic
-     is chosen, so its :empty rule hides it. It comes after the tiles an
-     address opens, so a lookup reads top to bottom without a search box in
-     the middle; with no address looked up, those tiles are empty and take
-     no room, so the search sits right under the address form. #}
+  {# Bill Search needs no address, and works like the member's vote search:
+     typing or choosing a topic asks the server for the matching bills and
+     puts them in the list below. hx-include sends both fields together; the
+     delay waits until typing pauses, and submit as a trigger keeps Enter
+     from reloading the page. Choosing a bill opens the bill tile. The list
+     holds nothing until something is typed or a topic is chosen, so its
+     :empty rule hides it. When the page loads it sits beside the address
+     form; the first results switch the page to the Bill Search view, which
+     hides the address form (see _view_switch.html). #}
   <section class="tile" id="search-tile">
-    <p class="tile-lead">Or just look up a bill to see how it affects you or someone you care about!</p>
-    <form class="vote-filters"
+    <p class="tile-lead">Look up a bill to see how its politics does you!</p>
+    <form id="bill-search-form" class="vote-filters"
           hx-get="/tiles/bills/search"
           hx-trigger="input delay:300ms, submit"
           hx-include="this" hx-target="#bill-results" hx-swap="innerHTML">
@@ -96,6 +102,27 @@
               hx-get="/tiles/bills/clear" hx-swap="none">Clear</button>
     </form>
     <ul class="votes" id="bill-results"></ul>
+    {# The newest laws, so the tile has something to choose before anything
+       is typed: one line each, the name it is best known by and the day it
+       became law. Each opens the bill tile the way a search result does;
+       title holds the whole name for a line cut short. The stylesheet hides
+       the list once the results list holds anything. #}
+    {% if recent_laws %}
+    <section class="recent-laws" aria-labelledby="recent-laws-heading">
+      <h2 id="recent-laws-heading">Recently became law</h2>
+      <ul>
+        {% for bill in recent_laws %}
+        {% set name = bill.known_as or bill.title %}
+        <li>
+          <button type="button" class="vote-title" title="{{ name }}"
+                  hx-get="/tiles/bills/{{ bill.congress }}/{{ bill.bill_type }}/{{ bill.bill_number }}"
+                  hx-target="#bill-tile" hx-swap="innerHTML show:top">{{ name }}</button>
+          <span class="recent-law-date">{{ bill.became_law_on | long_date }}</span>
+        </li>
+        {% endfor %}
+      </ul>
+    </section>
+    {% endif %}
   </section>
 </main>
 {% endblock %}

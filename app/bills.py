@@ -169,6 +169,27 @@ LIMIT %(limit)s OFFSET %(offset)s;
 """
 
 
+# The bills that most recently became law, newest first, for the list under
+# Bill Search before anything is searched. A law has more than one
+# BecameLaw action (Congress.gov records it from more than one source), so
+# each bill's latest date is taken once. bill_actions has no index on
+# action_type; the scan took about 12 ms over 85,000 actions in production
+# (December 2026), which the front page can afford.
+RECENT_LAWS_SQL = f"""
+SELECT b.congress, b.bill_type, b.bill_number, b.title,
+       {KNOWN_AS_SQL} AS known_as, l.became_law_on
+FROM (
+    SELECT bill_id, max(acted_on) AS became_law_on
+    FROM bill_actions
+    WHERE action_type = 'BecameLaw'
+    GROUP BY bill_id
+) l
+JOIN bills b ON b.id = l.bill_id
+ORDER BY l.became_law_on DESC, b.congress DESC, b.bill_type, b.bill_number
+LIMIT %(limit)s;
+"""
+
+
 # The topics (Congress.gov's policy areas) of the stored bills, for Bill
 # Search's dropdown.
 BILL_TOPICS_SQL = """
@@ -263,6 +284,16 @@ def search_bills(
     }
     with conn.cursor(row_factory=dict_row) as cur:
         return cur.execute(SEARCH_BILLS_SQL, params).fetchall()
+
+
+def find_recent_laws(conn: psycopg.Connection, limit: int) -> list[dict]:
+    """Return the bills that most recently became law, newest first.
+
+    Each row has the bill's number, title, the name it is better known by,
+    if any (known_as), and the day it became law (became_law_on).
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        return cur.execute(RECENT_LAWS_SQL, {"limit": limit}).fetchall()
 
 
 def find_bill_topics(conn: psycopg.Connection) -> list[str]:
