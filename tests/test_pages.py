@@ -3,6 +3,7 @@
 import logging
 import re
 from datetime import date
+from xml.etree import ElementTree
 
 import pytest
 from fastapi.testclient import TestClient
@@ -30,6 +31,7 @@ from helpers import (
 from app.assets import static_url
 from app.geocoder import GeocoderUnavailable
 from app.main import app, get_conn
+from app.pages import SITE_URL
 from app.ratelimit import LOOKUP_LIMIT
 from ingest.congress import bill_label, ordinal
 
@@ -265,6 +267,109 @@ def test_the_touch_icon_paths_stay_out_of_the_api_docs(client):
 
     assert "/apple-touch-icon.png" not in paths
     assert "/apple-touch-icon-precomposed.png" not in paths
+
+
+def test_robots_txt_lets_crawlers_read_the_pages_but_not_the_tiles(client):
+    response = client.get("/robots.txt")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    lines = response.text.splitlines()
+    assert lines[0] == "User-agent: *"
+    # A crawler opening a bill tile would be counted as a reader of the bill.
+    assert "Disallow: /tiles/" in lines
+    assert "Disallow: /bills/" in lines
+    assert "Disallow: /" not in lines
+    assert f"Sitemap: {SITE_URL}/sitemap.xml" in lines
+
+
+def sitemap_urls(client) -> list[str]:
+    """Return the page addresses the sitemap lists, in order."""
+    response = client.get("/sitemap.xml")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/xml")
+    root = ElementTree.fromstring(response.content)
+    namespace = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+    return ["".join(loc.itertext()) for loc in root.findall("s:url/s:loc", namespace)]
+
+
+def test_the_sitemap_lists_the_three_pages_at_the_public_address(client):
+    assert sitemap_urls(client) == [
+        f"{SITE_URL}/",
+        f"{SITE_URL}/privacy",
+        f"{SITE_URL}/terms",
+    ]
+
+
+def test_every_page_in_the_sitemap_loads(client):
+    # A sitemap entry that answers 404 is reported as an error by Google.
+    for url in sitemap_urls(client):
+        path = url.removeprefix(SITE_URL)
+        assert client.get(path).status_code == 200, path
+
+
+def test_robots_and_sitemap_stay_out_of_the_api_docs(client):
+    paths = client.get("/openapi.json").json()["paths"]
+
+    assert "/robots.txt" not in paths
+    assert "/sitemap.xml" not in paths
+
+
+def meta_content(page: str, attribute: str, name: str) -> str:
+    """Return the content of the <meta> tag whose name or property is name."""
+    match = re.search(
+        rf'<meta {attribute}="{re.escape(name)}" content="([^"]*)">', page
+    )
+    assert match, name
+    return match.group(1)
+
+
+@pytest.mark.parametrize("path", ["/", "/privacy", "/terms"])
+def test_every_page_names_its_public_address(client, path):
+    # The query string is left off, so a shared link with one is still
+    # listed as the page itself.
+    page = client.get(path, params={"utm_source": "linkedin"}).text
+
+    assert f'<link rel="canonical" href="{SITE_URL}{path}">' in page
+    assert meta_content(page, "property", "og:url") == f"{SITE_URL}{path}"
+
+
+@pytest.mark.parametrize("path", ["/", "/privacy", "/terms"])
+def test_every_page_has_a_description_and_a_link_preview(client, path):
+    page = client.get(path).text
+    title = re.search(r"<title>(.*)</title>", page)
+    assert title
+    description = meta_content(page, "name", "description")
+
+    # Google cuts a description off after about 160 characters.
+    assert 50 < len(description) <= 160, description
+    assert meta_content(page, "property", "og:title") == title.group(1)
+    assert meta_content(page, "property", "og:description") == description
+    # The site reading the tag is not on this page, so the image address
+    # must be absolute.
+    assert meta_content(page, "property", "og:image") == (
+        SITE_URL + static_url("social-card.png")
+    )
+    assert meta_content(page, "name", "twitter:card") == "summary_large_image"
+
+
+def test_each_page_describes_itself(client):
+    descriptions = {
+        meta_content(client.get(path).text, "name", "description")
+        for path in ("/", "/privacy", "/terms")
+    }
+
+    assert len(descriptions) == 3
+
+
+def test_the_link_preview_card_is_1200_by_630(client):
+    # The size LinkedIn, Facebook and X ask for, and what og:image:width and
+    # og:image:height in base.html say.
+    response = client.get("/static/social-card.png")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert png_size(response.content) == (1200, 630)
 
 
 def test_every_page_links_to_the_source_code(client):

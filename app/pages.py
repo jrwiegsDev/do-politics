@@ -8,7 +8,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Form, Path, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 from jinja2.runtime import Context
@@ -49,6 +49,21 @@ PAGE_SIZE = 20
 # out their Questions section rather than show a blank address.
 CONTACT_EMAIL = "contact@dopolitics.org"
 
+# The site's one public address. Search engines and link previews are told to
+# use it, so dopolitics.org, www.dopolitics.org and any copy of the app running
+# elsewhere all count as one site. It is the same on a laptop, on purpose: a
+# copy run locally should never ask to be listed under its own address.
+SITE_URL = "https://dopolitics.org"
+
+# The full pages, the only addresses worth listing in a search engine. Every
+# tile is a piece of a page, fetched by the page's own script.
+SITEMAP_PATHS = ("/", "/privacy", "/terms")
+
+# What crawlers are asked to leave alone: the tiles, which are pieces of a
+# page (and a crawler opening a bill tile would count as a visitor reading
+# the bill), and the JSON API, which is data rather than a page to read.
+ROBOTS_DISALLOW = ("/tiles/", "/lookup", "/members/", "/bills/")
+
 # Congress works on Eastern time, so that is the day a vote is said to be on.
 EASTERN = ZoneInfo("America/New_York")
 
@@ -59,7 +74,20 @@ BioguideId = Annotated[str, Path(pattern=r"^[A-Z]\d{6}$")]
 RECENT_LAWS = 5
 
 router = APIRouter(default_response_class=HTMLResponse, include_in_schema=False)
-templates = Jinja2Templates(directory=FilePath(__file__).parent / "templates")
+
+
+def site_context(request: Request) -> dict[str, str]:
+    """Add the site's public address to every template's context.
+
+    base.html builds the canonical link and the link preview's addresses
+    from it.
+    """
+    return {"site_url": SITE_URL}
+
+
+templates = Jinja2Templates(
+    directory=FilePath(__file__).parent / "templates", context_processors=[site_context]
+)
 
 # The site's icon: a capitol in the page's colors, drawn as an SVG so one
 # small file stays sharp at every size.
@@ -206,6 +234,39 @@ def touch_icon() -> FileResponse:
     two fixed paths, the second an older name for the same icon.
     """
     return FileResponse(TOUCH_ICON, media_type="image/png")
+
+
+@router.get("/robots.txt", response_class=PlainTextResponse)
+def robots_txt() -> str:
+    """Return the rules for search engine crawlers, and where the sitemap is.
+
+    Every crawler may read the site's pages. The tiles and the JSON API are
+    closed to them (see ROBOTS_DISALLOW). This is a request, not a lock:
+    well-behaved crawlers such as Google's and Bing's follow it.
+    """
+    lines = ["User-agent: *"]
+    lines += [f"Disallow: {path}" for path in ROBOTS_DISALLOW]
+    lines += ["", f"Sitemap: {SITE_URL}/sitemap.xml"]
+    return "\n".join(lines) + "\n"
+
+
+@router.get("/sitemap.xml")
+def sitemap_xml() -> Response:
+    """Return the list of pages a search engine should know about, as XML.
+
+    The format is the one at sitemaps.org, which Google and Bing both read.
+    It leaves out <lastmod>: the pages have no honest last-changed date, and
+    Google ignores a date it finds to be wrong.
+    """
+    urls = "".join(
+        f"  <url><loc>{SITE_URL}{path}</loc></url>\n" for path in SITEMAP_PATHS
+    )
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        f"{urls}</urlset>\n"
+    )
+    return Response(body, media_type="application/xml")
 
 
 @router.get("/privacy")
