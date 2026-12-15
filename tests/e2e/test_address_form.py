@@ -24,7 +24,9 @@ def test_an_address_the_census_cannot_find_gets_a_message(
     page.get_by_role("button", name="Find my officials").click()
 
     expect(page.get_by_role("status")).to_have_text(
-        "Sorry! We couldn't locate that address. Try typing it in again."
+        "Sorry! We couldn't find that address in the Census Bureau's address "
+        "data. Check it for typos. If your street is newer, the Census may "
+        "not list it yet."
     )
 
 

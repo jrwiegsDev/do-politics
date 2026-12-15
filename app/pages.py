@@ -356,10 +356,15 @@ def officials_tile(
         )
 
     if point is None:
+        # The Census only knows streets in its own map data, and streets in
+        # newer neighborhoods can be missing for years (issue #180), so a
+        # correctly typed address can end up here too.
         count_lookup(conn, "not_found")
         return message(
             request,
-            "Sorry! We couldn't locate that address. Try typing it in again.",
+            "Sorry! We couldn't find that address in the Census Bureau's address "
+            "data. Check it for typos. If your street is newer, the Census may "
+            "not list it yet.",
             404,
             clear_tiles=True,
         )
