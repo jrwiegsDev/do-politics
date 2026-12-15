@@ -607,7 +607,8 @@ def test_address_the_geocoder_cannot_match_gets_a_message_and_404(client, monkey
     assert response.status_code == 404
     # The apostrophe is escaped in the HTML, so the test checks around it.
     assert "Sorry! We couldn" in response.text
-    assert "locate that address. Try typing it in again." in response.text
+    assert "find that address in the Census Bureau" in response.text
+    assert "If your street is newer, the Census may not list it yet." in response.text
 
 
 def test_point_outside_every_district_gets_a_message_and_404(client, monkeypatch):
