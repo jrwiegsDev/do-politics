@@ -130,6 +130,7 @@ def test_lookup_also_returns_the_state_officials(client, conn, monkeypatch):
         "photo_path": None,
         "photo_whole": False,
         "vacant": False,
+        "updating": False,
     }
     assert [o["name"] for o in body["state_officials"]["statewide"]] == [
         "Harper Governor"
@@ -226,6 +227,7 @@ def test_lookup_reports_a_vacant_seat_as_no_representative(client, conn, monkeyp
     assert response.status_code == 200
     assert len(body["senators"]) == 2
     assert body["representative"] is None
+    assert body["updating"] == {"senators": 0, "representative": False}
 
 
 def test_address_the_geocoder_cannot_match_is_404(client, monkeypatch):

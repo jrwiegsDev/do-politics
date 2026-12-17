@@ -17,6 +17,17 @@
 </li>
 {%- endmacro %}
 
+{# A seat whose term has ended, before its new holder is loaded. It is not
+   vacant, so it never says so. #}
+{% macro updating_seat(role) -%}
+<li class="official">
+  <div>
+    <div class="updating-role">{{ role }}</div>
+    <div class="vacant">A new term has begun; we're updating this seat.</div>
+  </div>
+</li>
+{%- endmacro %}
+
 <h2>{{ district.name }}</h2>
 {# Choosing a name asks the server for that member's tile and puts it in the
    member slot. The officials tile itself stays where it is. show:top
@@ -37,6 +48,9 @@
       </div>
     </li>
     {% endfor %}
+    {% for _ in range(updating.senators) %}
+    {{ updating_seat("Senator") }}
+    {% endfor %}
     {% if representative %}
     <li class="official">
       {{ photo(representative, "photo-small") }}
@@ -47,6 +61,8 @@
         <div class="official-role">Representative ({{ representative.party }}, {{ representative.state }})</div>
       </div>
     </li>
+    {% elif updating.representative %}
+    {{ updating_seat("Representative") }}
     {% else %}
     <li>
       <div class="vacant">This House seat is currently vacant.</div>
@@ -87,7 +103,7 @@
     <h3>Statewide</h3>
     <ul>
       {% for holder in state_officials.statewide %}
-      {{ state_official(holder) }}
+      {{ updating_seat(holder.title) if holder.updating else state_official(holder) }}
       {% endfor %}
     </ul>
     {% endif %}
@@ -98,6 +114,11 @@
     {% if state_officials.courts_and_commissions %}
     <h3>{% if state_officials.courts_and_commissions | selectattr("category", "equalto", "board") | list %}Courts, commissions and boards{% else %}Courts and commissions{% endif %}</h3>
     {% for body in state_officials.courts_and_commissions %}
+    {% if body.updating %}
+    <ul>
+      {{ updating_seat(body.name ~ (", " ~ body.district if body.district else "")) }}
+    </ul>
+    {% else %}
     <details class="fold body-fold">
       <summary>{{ body.name }}, {% if body.district %}{{ body.district }}: {% endif %}{{ body | members }}</summary>
       <ul>
@@ -106,6 +127,7 @@
         {% endfor %}
       </ul>
     </details>
+    {% endif %}
     {% endfor %}
     {% endif %}
   {% endif %}

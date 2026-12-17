@@ -73,6 +73,7 @@ def test_the_legislators_for_the_points_districts_are_found(conn):
         "photo_path": None,  # no photo stored for this made-up senator
         "photo_whole": False,
         "vacant": False,
+        "updating": False,
     }
 
 
@@ -219,6 +220,7 @@ def test_a_court_elected_statewide_is_one_body_with_its_justices(conn):
         "photo_path",
         "photo_whole",
         "vacant",
+        "updating",
     }
 
 
@@ -283,6 +285,7 @@ def test_a_court_elected_by_district_shows_the_points_district_once_mapped(conn)
         "photo_path",
         "photo_whole",
         "vacant",
+        "updating",
     }
 
 
@@ -706,6 +709,7 @@ def test_a_vacant_seat_in_the_points_district_is_shown_after_its_chamber(conn):
         "photo_path": None,
         "photo_whole": False,
         "vacant": True,
+        "updating": False,
     }
 
 
@@ -875,3 +879,168 @@ def test_a_board_members_tile_says_who_else_sits_on_the_board(conn):
 )  # fmt: skip
 def test_each_kind_of_other_seat_reads_as_one_sentence(member, category, sentence):
     assert other_member_sentence(member, category) == sentence
+
+
+# Offices whose term has ended with nobody new stored yet: a gap in our data on
+# the days after a term changes hands, shown as a message, not left out.
+
+
+JANUARY_11 = date(2027, 1, 11)
+
+
+def ended_on(day):
+    """The terms of someone whose one term ends on this day."""
+    return [(date(2023, 1, 9), day)]
+
+
+def test_an_office_whose_term_ended_is_shown_as_being_updated(conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    add_state_official(
+        conn, governor, "Harper Governor", terms=ended_on(date(2027, 1, 11))
+    )
+
+    last_day = find_state_officials(conn, "17", [], on_date=date(2027, 1, 10))
+    next_day = find_state_officials(conn, "17", [], on_date=JANUARY_11)
+
+    assert last_day is not None and next_day is not None
+    assert [(o["name"], o["updating"]) for o in last_day["statewide"]] == [
+        ("Harper Governor", False)
+    ]
+    # The same columns as a holder, with nobody in them.
+    assert next_day["statewide"] == [
+        {
+            "person_id": None,
+            "category": "statewide",
+            "title": "Governor",
+            "ballot": "party-nominated",
+            "name": None,
+            "party": None,
+            "seat_label": None,
+            "photo_path": None,
+            "photo_whole": False,
+            "vacant": False,
+            "updating": True,
+        }
+    ]
+
+
+def test_an_office_with_its_next_holder_stored_is_not_being_updated(conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    add_state_official(conn, governor, "Outgoing", terms=ended_on(JANUARY_11))
+    add_state_official(conn, governor, "Incoming", terms=[(JANUARY_11, None)])
+
+    found = find_state_officials(conn, "17", [], on_date=JANUARY_11)
+
+    assert found is not None
+    assert names(found["statewide"]) == ["Incoming"]
+
+
+def test_an_office_that_has_not_begun_yet_is_left_out(conn):
+    # Arizona's first lieutenant governor: elected, with nobody before them.
+    office = add_state_office(conn, "lieutenant-governor", "Lieutenant Governor")
+    add_state_official(conn, office, "First Ever", terms=[(JANUARY_11, None)])
+
+    found = find_state_officials(conn, "17", [], on_date=date(2027, 1, 10))
+
+    assert found is not None
+    assert found["statewide"] == []
+
+
+def test_an_office_being_updated_keeps_its_place_in_the_list(conn):
+    for slug, title, terms in [
+        ("treasurer", "Treasurer", None),
+        ("governor", "Governor", ended_on(JANUARY_11)),
+        ("attorney-general", "Attorney General", None),
+    ]:
+        office = add_state_office(conn, slug, title)
+        add_state_official(conn, office, f"The {title}", terms=terms)
+
+    found = find_state_officials(conn, "17", [], on_date=JANUARY_11)
+
+    assert found is not None
+    assert [(o["title"], o["updating"]) for o in found["statewide"]] == [
+        ("Governor", True),
+        ("Attorney General", False),
+        ("Treasurer", False),
+    ]
+
+
+def test_a_court_with_every_term_ended_is_one_body_being_updated(conn):
+    court = add_state_office(
+        conn, "supreme-court", "Justice of the Supreme Court", "court"
+    )
+    for name in ("Ash Justice", "Sam Justice"):
+        add_state_official(conn, court, name, terms=ended_on(JANUARY_11))
+
+    found = find_state_officials(conn, "17", [], on_date=JANUARY_11)
+
+    assert found is not None
+    assert found["courts_and_commissions"] == [
+        {
+            "name": "Supreme Court",
+            "category": "court",
+            "holders": [],
+            "district": None,
+            "updating": True,
+        }
+    ]
+
+
+def test_a_court_with_one_justice_still_serving_is_not_being_updated(conn):
+    court = add_state_office(
+        conn, "supreme-court", "Justice of the Supreme Court", "court"
+    )
+    add_state_official(conn, court, "Ash Justice", terms=ended_on(JANUARY_11))
+    add_state_official(conn, court, "Sam Justice")
+
+    found = find_state_officials(conn, "17", [], on_date=JANUARY_11)
+
+    assert found is not None
+    [body] = found["courts_and_commissions"]
+    assert (names(body["holders"]), body["updating"]) == (["Sam Justice"], False)
+
+
+def test_a_body_by_district_is_updated_only_for_the_district_that_ended(conn):
+    court = add_state_office(
+        conn,
+        "supreme-court",
+        "Justice of the Supreme Court",
+        "court",
+        district_chamber="supreme-court",
+    )
+    add_state_official(
+        conn, court, "Sam", district_codes=["4"], terms=ended_on(JANUARY_11)
+    )
+    add_state_official(conn, court, "Pat", district_codes=["5"])
+
+    def body_in(code):
+        district = {
+            "chamber": "supreme-court",
+            "code": code,
+            "name": f"District {code}",
+        }
+        found = find_state_officials(conn, "17", [district], on_date=JANUARY_11)
+        assert found is not None
+        [body] = found["courts_and_commissions"]
+        return body["district"], names(body["holders"]), body["updating"]
+
+    assert body_in("4") == ("District 4", [], True)
+    assert body_in("5") == ("District 5", ["Pat"], False)
+
+
+def test_a_body_by_district_whose_term_ended_still_waits_for_its_map(conn):
+    court = add_state_office(
+        conn,
+        "supreme-court",
+        "Justice of the Supreme Court",
+        "court",
+        district_chamber="supreme-court",
+    )
+    add_state_official(
+        conn, court, "Sam", district_codes=["4"], terms=ended_on(JANUARY_11)
+    )
+
+    found = find_state_officials(conn, "17", CAPITOL_DISTRICTS, on_date=JANUARY_11)
+
+    assert found is not None
+    assert found["courts_and_commissions"] == []

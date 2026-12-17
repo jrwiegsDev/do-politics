@@ -1,5 +1,6 @@
 """Tests for the pages. The geocoder is replaced, so no test calls the Census."""
 
+import html
 import logging
 import re
 from datetime import date
@@ -33,7 +34,7 @@ from app.geocoder import GeocoderUnavailable
 from app.main import app, get_conn
 from app.pages import SITE_URL
 from app.ratelimit import LOOKUP_LIMIT
-from ingest.congress import bill_label, ordinal
+from ingest.congress import bill_label, ordinal, today_in_washington
 
 CAPITOL = (-89.6548, 39.7984)
 MID_ATLANTIC = (-40.0, 35.0)
@@ -436,6 +437,51 @@ def test_officials_tile_says_when_the_house_seat_is_vacant(client, conn, monkeyp
 
     assert response.status_code == 200
     assert "This House seat is currently vacant." in response.text
+
+
+UPDATING = "A new term has begun; we're updating this seat."
+
+
+def test_officials_tile_says_a_seat_is_being_updated_once_its_term_ends(
+    client, conn, monkeypatch
+):
+    # As on January 3, before the new members are loaded: calling every seat
+    # vacant would be wrong.
+    yesterday = {"term_end": today_in_washington()}
+    add(conn, seated(SENATOR_A), SENATOR_B | yesterday, REP_13 | yesterday)
+    geocode_to(monkeypatch, CAPITOL)
+
+    text = client.post("/tiles/officials", data=ADDRESS).text
+
+    assert "vacant." not in text
+    assert "Alex Senator" in text
+    assert "Blake Senator" not in text
+    assert "Casey Rep" not in text
+    assert html.unescape(text).count(UPDATING) == 2
+
+
+def test_officials_tile_says_a_state_office_is_being_updated(client, conn, monkeypatch):
+    add(conn, seated(SENATOR_A), seated(SENATOR_B), seated(REP_13))
+    ended = [(None, today_in_washington())]
+    governor = add_state_office(conn, "governor", "Governor")
+    add_state_official(conn, governor, "Harper Governor", terms=ended)
+    court = add_state_office(
+        conn, "supreme-court", "Justice of the Supreme Court", "court"
+    )
+    add_state_official(conn, court, "Sam Justice", terms=ended)
+    geocode_to(monkeypatch, CAPITOL)
+
+    response = client.post("/tiles/officials", data=ADDRESS)
+
+    assert response.status_code == 200
+    text = html.unescape(response.text)
+    assert "Harper Governor" not in text
+    assert "Sam Justice" not in text
+    statewide, courts = text.split("Courts and commissions", 1)
+    assert UPDATING in statewide.split("Statewide", 1)[1]
+    assert "Governor" in statewide.split("Statewide", 1)[1]
+    assert "Supreme Court" in courts
+    assert UPDATING in courts
 
 
 def test_officials_tile_says_when_a_state_seat_is_vacant(client, conn, monkeypatch):
