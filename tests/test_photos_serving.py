@@ -4,10 +4,10 @@ from datetime import date
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import JPEG, REP_13, SENATOR_A, add, add_photo
+from helpers import JPEG, REP_13, SENATOR_A, add, add_photo, lend
 
 from app.assets import static_url
-from app.main import app, get_conn
+from app.main import app, get_borrow, get_conn
 from app.photos import etag_for, etag_matches, find_photo
 from ingest.members import UPSERT_SQL as UPSERT_MEMBER_SQL
 from ingest.photos import to_row
@@ -42,6 +42,7 @@ def seat(conn, row) -> None:
 def client(conn):
     """A client whose requests use the test database."""
     app.dependency_overrides[get_conn] = lambda: conn
+    app.dependency_overrides[get_borrow] = lambda: lend(conn)
     yield TestClient(app)
     app.dependency_overrides.clear()
 

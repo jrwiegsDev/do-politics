@@ -3,8 +3,8 @@
 import asyncio
 import ipaddress
 import math
-from collections.abc import AsyncGenerator, Iterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Callable, Iterator
+from contextlib import AbstractContextManager, asynccontextmanager
 from typing import Annotated
 
 import psycopg
@@ -21,6 +21,12 @@ from ingest.db import conninfo
 # briefly for a free connection instead of opening more than Postgres allows.
 POOL_MIN_SIZE = 2
 POOL_MAX_SIZE = 10
+
+# Postgres cancels any one query from the web app that runs longer than this,
+# so a slow query can't hold a connection, and a visitor, without end. The
+# slowest query measured in production, a Bill Search for "the", took about
+# 7.6 s (2026-12-17), so this leaves room above it.
+STATEMENT_TIMEOUT_SECONDS = 10
 
 # How often the rate limiter forgets visitors with no lookup in the last
 # minute, so an IP address is held for about a minute after its last lookup,
@@ -40,6 +46,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         # Before lending a connection, check that it still works, so one the
         # database dropped while it sat idle is replaced instead of failing.
         check=ConnectionPool.check_connection,
+        # Sent to Postgres with every new connection: libpq's options
+        # setting runs this SET for the whole session.
+        kwargs={"options": f"-c statement_timeout={STATEMENT_TIMEOUT_SECONDS}s"},
     )
     pool.open(wait=True)
     app.state.pool = pool
@@ -88,3 +97,24 @@ def get_conn(request: Request) -> Iterator[psycopg.Connection]:
 
 # An endpoint asks for a database connection by giving a parameter this type.
 Conn = Annotated[psycopg.Connection, Depends(get_conn)]
+
+# Borrowing a connection for part of a request: call it in a with block, as
+# `with borrow() as conn:`, which commits on the way out, or rolls back if
+# the block raises, and gives the connection back.
+BorrowConn = Callable[[], AbstractContextManager[psycopg.Connection]]
+
+
+def get_borrow(request: Request) -> BorrowConn:
+    """Let a route borrow a connection only when it needs one.
+
+    Conn holds a connection for the whole request. An address lookup spends
+    most of its time waiting on the Census, and with Conn every waiting
+    lookup would hold a connection it isn't using: ten slow lookups would
+    take the whole pool, and every other page and /health would wait too. A
+    lookup takes this instead, asks the Census first, and borrows only once
+    it has an answer.
+    """
+    return request.app.state.pool.connection
+
+
+Borrow = Annotated[BorrowConn, Depends(get_borrow)]

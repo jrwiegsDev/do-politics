@@ -13,10 +13,11 @@ import traceback
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
+from helpers import lend
 
 from app.address import Address
 from app.geocoder import GeocoderUnavailable, geocode
-from app.main import app, get_conn
+from app.main import app, get_borrow, get_conn
 
 CAPITOL = (-89.6548, 39.7984)
 ADDRESS = {
@@ -44,6 +45,7 @@ def client():
     that would use it.
     """
     app.dependency_overrides[get_conn] = lambda: None
+    app.dependency_overrides[get_borrow] = lambda: lend(None)
     yield TestClient(app)
     app.dependency_overrides.clear()
 

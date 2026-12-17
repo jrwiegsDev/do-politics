@@ -586,6 +586,10 @@ Address lookups are rate-limited (`app/ratelimit.py`): each visitor gets 10 look
 
 The web app borrows database connections from a pool (`app/deps.py`, using `psycopg_pool`) instead of opening one per request. The pool opens when the app starts, keeping 2 to 10 connections, and closes when it stops; each request borrows one and gives it back, committed if the request succeeded and rolled back if it failed. Opening a connection costs a network round trip and a password check, which adds up once the database is on another server, and Postgres caps how many connections it accepts, so the pool keeps requests fast and the total bounded. The pool reads the database settings at startup, not at import, so the tests can point it at their own database. The loaders and migrations still open a single connection each with `ingest/db.py`'s `connect()`.
 
+An address lookup is the exception to one connection per request. It asks the Census first and borrows a connection only once it has an answer, for the lookup and its count (`get_borrow` in `app/deps.py`). The Census can take several seconds, and a lookup that held a connection while it waited would hold one it wasn't using: ten slow lookups would take the whole pool, and every other page, and `/health`, would wait behind them. `tests/test_pool.py` holds twenty lookups at the Census at once and checks that `/health` still answers.
+
+Every pooled connection also has a time limit: Postgres cancels any one query from the web app that runs longer than 10 seconds (`statement_timeout`, set when the connection opens), so a runaway query can't hold a connection, or a visitor, without end. The slowest query measured in production, a Bill Search, took about 7.6 seconds. The limit belongs to the pool, so the loaders, which open their own connections, are not affected.
+
 | Method | Path | Purpose |
 |---|---|---|
 | `GET` | `/health` | Confirms the API is up and can reach the database |

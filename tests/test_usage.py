@@ -7,10 +7,10 @@ from datetime import UTC, date, datetime
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import REP_13, SENATOR_A, SENATOR_B, add, add_bill, add_members
+from helpers import REP_13, SENATOR_A, SENATOR_B, add, add_bill, add_members, lend
 
 from app.geocoder import GeocoderUnavailable
-from app.main import app, get_conn
+from app.main import app, get_borrow, get_conn
 from app.ratelimit import LOOKUP_LIMIT
 from app.usage import count_bill_view, count_lookup, count_search, today
 from ingest.states import FIPS_BY_POSTAL
@@ -37,6 +37,7 @@ def seated(row):
 def client(conn):
     """A client whose requests use the test database."""
     app.dependency_overrides[get_conn] = lambda: conn
+    app.dependency_overrides[get_borrow] = lambda: lend(conn)
     yield TestClient(app)
     app.dependency_overrides.clear()
 
