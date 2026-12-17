@@ -608,21 +608,22 @@ The address is four fields, not one line, so nobody has to guess where the comma
   "district": {"state_fips": "17", "code": "13", "name": "Congressional District 13"},
   "senators": [{"name": "...", "party": "...", "phone": "...", "website": "..."}],
   "representative": {"name": "...", "party": "...", "phone": "...", "website": "..."},
+  "updating": {"senators": 0, "representative": false},
   "state_districts": [
     {"chamber": "upper", "code": "048", "name": "State Senate District 48", "geoid": "17048"},
     {"chamber": "lower", "code": "096", "name": "State House District 96", "geoid": "17096"}
   ],
   "state_officials": {
     "legislature": [
-      {"category": "legislature", "title": "State Senator", "ballot": "party-nominated", "person_id": "...", "name": "...", "party": "...", "seat_label": null, "photo_path": "/photos/state/...", "photo_whole": false, "vacant": false}
+      {"category": "legislature", "title": "State Senator", "ballot": "party-nominated", "person_id": "...", "name": "...", "party": "...", "seat_label": null, "photo_path": "/photos/state/...", "photo_whole": false, "vacant": false, "updating": false}
     ],
     "statewide": [
-      {"category": "statewide", "title": "Governor", "ballot": "party-nominated", "person_id": "...", "name": "...", "party": "...", "seat_label": null, "photo_path": null, "photo_whole": false, "vacant": false}
+      {"category": "statewide", "title": "Governor", "ballot": "party-nominated", "person_id": "...", "name": "...", "party": "...", "seat_label": null, "photo_path": null, "photo_whole": false, "vacant": false, "updating": false}
     ],
     "courts_and_commissions": [
       {"name": "Supreme Court", "category": "court", "holders": [
-        {"category": "court", "title": "Justice of the Supreme Court", "ballot": "nonpartisan", "person_id": "...", "name": "...", "party": null, "seat_label": "Seat A", "photo_path": null, "photo_whole": false, "vacant": false}
-      ], "district": null}
+        {"category": "court", "title": "Justice of the Supreme Court", "ballot": "nonpartisan", "person_id": "...", "name": "...", "party": null, "seat_label": "Seat A", "photo_path": null, "photo_whole": false, "vacant": false, "updating": false}
+      ], "district": null, "updating": false}
     ]
   }
 }
@@ -634,12 +635,15 @@ Each senator and the representative also carry `has_photo` and `photo_credit`. W
 
 `state_officials` holds who sits in those districts (`legislature`, state senate first) and who holds the offices elected statewide (`statewide`: governor, lieutenant governor, attorney general and secretary of state first, then the rest by title). `courts_and_commissions` lists each commission, court and elected board, commissions first (they set utility rates), then the highest court and the rest of the courts, then boards (education, universities), each with its `name` (from its slug: "Court of Criminal Appeals"), `category`, `holders` and `district`. A body elected statewide has `district` `null`. One elected by district (Illinois's Supreme Court, or Colorado's State Board of Education, elected by the state's U.S. House districts, so its district is the address's congressional district) lists only the members from the address's district on its map, plus any seat the whole state elects (Nebraska's Chief Justice), and `district` names that district ("First Judicial District"). Until its map is loaded (built from county lists, or from a state's own shapefile), such a body is left out entirely, never shown with every district's members as a stand-in. It is `null` while the address's state has no offices loaded yet. Only holders serving that day are listed (a holder-elect from the day their term begins). An office whose holder hasn't been loaded yet is left out rather than shown as vacant; a legislature seat state-officeholders shows is vacant (an override) is listed after its chamber's holders with `vacant` `true` and `person_id`, `name` and `party` `null` (every other row has `vacant` `false`). `person_id` is the person's id in Open States or state-officeholders (the office tile's address uses it), `photo_path` is the address of their photo when one is stored (see [State officials' photos](#state-officials-photos)); `photo_whole` is `true` when the photo's terms forbid altering it, so it must be shown whole, never cropped, else `null`, `ballot` says how the seat is filled (party-nominated, top-two, top-four, majority-top-two or nonpartisan), `party` is `null` on a nonpartisan office and also when a partisan office's holder has no party on record (a curated holder whose official page names none; `ballot` tells the two apart, and the page shows "Party not listed" for the second), and `seat_label` names the seat when a district has more than one, as in North Dakota's subdistricts.
 
+When a term ends before its new holder is loaded, the answer says so instead of calling the seat vacant. `updating` counts the state's senators whose term has ended (`senators`) and says whether the House seat's has (`representative`), as on January 3 of an odd year, before the new members are loaded. An office elected statewide with nobody serving and a stored term that has ended is listed with `"updating": true` and no name, and a commission, court or board with `"updating": true` and no `holders`. The page shows each as "A new term has begun; we're updating this seat."
+
 A request runs five steps: `geocode` in `app/geocoder.py` asks the Census Geocoder for the address's coordinates, `find_district` finds the congressional district containing that point, `find_officials` returns who holds its seats, `find_state_districts` (also in `app/districts.py`) finds the state districts, and `find_state_officials` in `app/state_officials.py` returns who holds those seats and the statewide offices. `lookup` in `app/lookup.py` joins the last four.
 
 | Outcome | Response |
 |---|---|
 | Address resolved | `200` with the district, senators, representative, state districts and state officials |
 | House seat is vacant | `200` with `"representative": null` |
+| A new term has begun and its members are not loaded yet | `200`, with the empty seats marked in `updating` |
 | DC or a territory | `200` with an empty `senators` list |
 | Address not found, or outside every district | `404` |
 | Street missing or too short, no ZIP code and no city with a state, or a malformed state or ZIP code | `422` |

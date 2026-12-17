@@ -675,6 +675,11 @@ button.vote-title {
   font-size: 0.9375rem;
 }
 
+/* A seat waiting for its new term's holder has no name, so the office leads. */
+.updating-role {
+  font-weight: 600;
+}
+
 .message {
   margin: 0;
 }

@@ -4,7 +4,7 @@ from datetime import date
 
 from helpers import MISSOURI_SENATOR, REP_12, REP_13, SENATOR_A, SENATOR_B, add, names
 
-from app.officials import find_official, find_officials
+from app.officials import find_official, find_officials, find_updating_seats
 
 ON_DATE = date(2026, 6, 1)
 
@@ -69,3 +69,44 @@ def test_an_id_nobody_holds_a_seat_under_finds_nothing(conn):
     add(conn, SENATOR_A)
 
     assert find_official(conn, "T000012") is None
+
+
+NEW_CONGRESS = date(2027, 1, 3)
+
+
+def test_seats_are_being_updated_once_their_stored_terms_end(conn):
+    later = {"term_end": date(2029, 1, 3)}
+    add(conn, SENATOR_A, SENATOR_B | later, REP_13)
+
+    def updating(day):
+        return find_updating_seats(conn, "17", "13", on_date=day)
+
+    assert updating(date(2027, 1, 2)) == {"senators": 0, "representative": False}
+    assert updating(NEW_CONGRESS) == {"senators": 1, "representative": True}
+
+
+def test_a_vacant_seat_during_a_congress_is_not_being_updated(conn):
+    # Nobody is stored for the 13th, and the rest of the House is serving.
+    add(conn, SENATOR_A, SENATOR_B, REP_12)
+
+    found = find_updating_seats(conn, "17", "13", on_date=ON_DATE)
+
+    assert found == {"senators": 0, "representative": False}
+
+
+def test_a_seat_empty_in_the_old_congress_is_being_updated_in_the_new_one(conn):
+    # Every stored House term has ended, so the new members are not loaded
+    # yet, and nobody can say whether this seat is still vacant.
+    add(conn, REP_12)
+
+    found = find_updating_seats(conn, "17", "13", on_date=NEW_CONGRESS)
+
+    assert found["representative"] is True
+
+
+def test_a_seat_empty_once_the_new_congress_is_loaded_is_vacant(conn):
+    add(conn, REP_12 | {"term_start": NEW_CONGRESS, "term_end": date(2029, 1, 3)})
+
+    found = find_updating_seats(conn, "17", "13", on_date=NEW_CONGRESS)
+
+    assert found["representative"] is False

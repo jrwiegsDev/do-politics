@@ -29,8 +29,8 @@ SELECT EXISTS (
 # (Nebraska's Chief Justice, no district codes) shows with the rest of its
 # court. Until its map exists, the whole body waits, never shown with every
 # district's members as a stand-in (Joe, 2026-12-05 and 2026-12-06, B2). An
-# office with nobody serving today has no rows to join, so it is left out:
-# that is a gap in our data, not a vacancy.
+# office with nobody serving today has no rows to join, so it is left out
+# here; FIND_UPDATING_OFFICES_SQL finds the ones whose term has just ended.
 FIND_STATE_OFFICIALS_SQL = """
 SELECT office.category, office.title, office.ballot, holder.person_id, holder.name,
        holder.party, holder.seat_label, office.id AS office_id, office.slug,
@@ -38,7 +38,7 @@ SELECT office.category, office.title, office.ballot, holder.person_id, holder.na
        CASE WHEN photo.person_id IS NOT NULL
             THEN '/photos/state/' || holder.person_id END AS photo_path,
        coalesce(photo.no_alterations, false) AS photo_whole,
-       false AS vacant
+       false AS vacant, false AS updating
 FROM state_offices AS office
 JOIN state_officials AS holder ON holder.office_id = office.id
 LEFT JOIN state_photos AS photo ON photo.person_id = holder.person_id
@@ -70,22 +70,8 @@ WHERE office.state_fips = %(state_fips)s
           )
       )
   )
+-- office_order() puts the offices in order; this orders each one's holders.
 ORDER BY
-    CASE office.district_chamber WHEN 'upper' THEN 1 WHEN 'lower' THEN 2 ELSE 3 END,
-    -- Commissions before courts: they set the rates on the reader's bills.
-    -- Boards (education, universities) come after the courts.
-    CASE office.category
-        WHEN 'statewide' THEN 1 WHEN 'commission' THEN 2 WHEN 'court' THEN 3
-        ELSE 4
-    END,
-    CASE office.slug
-        WHEN 'supreme-court' THEN 1
-        WHEN 'governor' THEN 1
-        WHEN 'lieutenant-governor' THEN 2
-        WHEN 'attorney-general' THEN 3
-        WHEN 'secretary-of-state' THEN 4
-        ELSE 5
-    END,
     office.title,
     holder.seat_label NULLS FIRST,
     holder.name;
@@ -99,7 +85,8 @@ FIND_VACANT_SEATS_SQL = """
 SELECT office.category, office.title, office.ballot, NULL::uuid AS person_id,
        NULL::text AS name, NULL::text AS party, seat.seat_label,
        office.id AS office_id, office.slug, office.district_chamber,
-       NULL::text AS photo_path, false AS photo_whole, true AS vacant
+       NULL::text AS photo_path, false AS photo_whole, true AS vacant,
+       false AS updating
 FROM state_openstates_overrides AS seat
 JOIN state_offices AS office ON office.id = seat.office_id
 WHERE office.state_fips = %(state_fips)s
@@ -112,6 +99,44 @@ WHERE office.state_fips = %(state_fips)s
       WHERE district.chamber = office.district_chamber
         AND district.code = ANY (seat.district_codes)
   );
+"""
+
+# An office elected statewide, or a commission, court or board, where somebody
+# stored has ended their term and nobody is serving: the new term's holder is
+# not loaded yet. It is shown as being updated, not left out (Joe, 2026-12-17).
+# An office nobody has held yet has no ended term, so it stays out. A body
+# elected by district is looked at only for the point's own district. A
+# legislature's seats are not covered: its loader drops a legislator whose
+# term has ended, so no row is left to tell the seat from a vacant one.
+FIND_UPDATING_OFFICES_SQL = """
+WITH reaching AS (
+    SELECT office.id, holder.terms
+    FROM state_offices AS office
+    JOIN state_officials AS holder ON holder.office_id = office.id
+    WHERE office.state_fips = %(state_fips)s
+      AND office.category <> 'legislature'
+      AND (
+          office.district_chamber IS NULL
+          OR EXISTS (
+              SELECT 1
+              FROM unnest(%(chambers)s::text[], %(codes)s::text[])
+                  AS district (chamber, code)
+              WHERE district.chamber = office.district_chamber
+                AND (holder.district_codes IS NULL
+                     OR district.code = ANY (holder.district_codes))
+          )
+      )
+)
+SELECT office.category, office.title, office.ballot, NULL::uuid AS person_id,
+       NULL::text AS name, NULL::text AS party, NULL::text AS seat_label,
+       office.id AS office_id, office.slug, office.district_chamber,
+       NULL::text AS photo_path, false AS photo_whole, false AS vacant,
+       true AS updating
+FROM state_offices AS office
+JOIN reaching ON reaching.id = office.id
+GROUP BY office.id
+HAVING bool_or(upper(reaching.terms) <= %(on_date)s::date)
+   AND NOT bool_or(reaching.terms @> %(on_date)s::date);
 """
 
 # One holder serving today, with their office's facts. A person can hold
@@ -200,8 +225,31 @@ ORDER BY position;
 """
 
 
-# State senate before state house, as FIND_STATE_OFFICIALS_SQL orders them.
+# State senate before state house.
 CHAMBER_ORDER = {"upper": 1, "lower": 2}
+
+# Commissions before courts: they set the rates on the reader's bills.
+# Boards (education, universities) come after the courts.
+CATEGORY_ORDER = {"statewide": 1, "commission": 2, "court": 3}
+
+# The offices that lead their section; the rest follow by title.
+SLUG_ORDER = {
+    "supreme-court": 1,
+    "governor": 1,
+    "lieutenant-governor": 2,
+    "attorney-general": 3,
+    "secretary-of-state": 4,
+}
+
+
+def office_order(row: dict) -> tuple:
+    """Return the key that sorts a found row by its office's place on the page."""
+    return (
+        CHAMBER_ORDER.get(row["district_chamber"], 3),
+        CATEGORY_ORDER.get(row["category"], 4),
+        SLUG_ORDER.get(row["slug"], 5),
+        row["title"],
+    )
 
 
 def find_state_officials(
@@ -218,12 +266,14 @@ def find_state_officials(
 
     None means this state's offices are not loaded yet. Otherwise a dict of
     "legislature" and "statewide" lists, each holder a dict of category,
-    title, ballot, person_id, name, party, seat_label and vacant (a
-    legislature seat shown as vacant has no person, name or party), and
+    title, ballot, person_id, name, party, seat_label, vacant (a legislature
+    seat shown as vacant has no person, name or party) and updating (a
+    statewide office whose term has ended, with nobody in it yet), and
     "courts_and_commissions": each commission, court or board, as a dict of
     its name, category, holders and district, commissions first and boards
     last. district is the name of the point's district on the body's map,
     for a body elected by district ("Third Judicial District"), else None.
+    A body is "updating", with no holders, once every term here has ended.
     """
     districts = list(state_districts)
     if congressional is not None:
@@ -240,12 +290,11 @@ def find_state_officials(
             return None
         rows = cur.execute(FIND_STATE_OFFICIALS_SQL, params).fetchall()
         vacant = cur.execute(FIND_VACANT_SEATS_SQL, params).fetchall()
+        updating = cur.execute(FIND_UPDATING_OFFICES_SQL, params).fetchall()
 
-    # A vacant seat goes after the holders of its chamber; sorted() keeps
-    # the query's order within each chamber.
-    rows = sorted(
-        rows + vacant, key=lambda row: CHAMBER_ORDER.get(row["district_chamber"], 3)
-    )
+    # sorted() keeps the query's order within an office, so a vacant seat
+    # goes after the holders of its chamber.
+    rows = sorted(rows + vacant + updating, key=office_order)
 
     # A point is in one district per court or commission map.
     district_names = {district["chamber"]: district["name"] for district in districts}
@@ -259,9 +308,11 @@ def find_state_officials(
                     "category": row["category"],
                     "holders": [],
                     "district": district_names.get(row["district_chamber"]),
+                    "updating": row["updating"],
                 },
             )
-            body["holders"].append(row)
+            if not row["updating"]:
+                body["holders"].append(row)
     for row in rows:
         del row["office_id"], row["slug"], row["district_chamber"]
     return {
