@@ -1356,3 +1356,56 @@ def test_an_ex_officio_seat_needs_its_title(conn):
             """,
             (office_id,),
         )
+
+
+# Reviewed descriptions: Joe's approvals and rejections can't be rebuilt, and
+# an office deleted from the file takes its descriptions with it (ON DELETE
+# CASCADE), so a load never deletes an office that has any.
+
+
+def add_description(conn, slug, status):
+    """Store a description for an office, approved, rejected or a draft."""
+    reviewed = "now()" if status in ("approved", "rejected") else "NULL"
+    conn.execute(
+        f"""
+        INSERT INTO state_office_copy
+            (office_id, sources_hash, source_urls, what_it_does,
+             how_it_reaches_you, model, prompt_version, status, reviewed_at,
+             input_tokens, output_tokens, cost_usd)
+        SELECT id, 'hash', '{{https://example.gov/court}}', 'Hears appeals.',
+               'Its rulings reach you.', 'model', 'v1', %s, {reviewed}, 1, 1, 0
+        FROM state_offices WHERE slug = %s
+        """,
+        [status, slug],
+    )
+    conn.commit()
+
+
+@pytest.mark.parametrize("status", ["approved", "rejected"])
+def test_an_office_with_reviewed_descriptions_is_never_deleted(committing_conn, status):
+    curated_offices.load(committing_conn, {"il.yaml": ILLINOIS.encode()}, SHA)
+    add_description(committing_conn, "supreme-court", status)
+    no_court = illinois(offices=(COMPTROLLER, GOVERNOR), holders=(COMPTROLLER_HOLDER,))
+
+    failed = curated_offices.load(committing_conn, {"il.yaml": no_court.encode()}, SHA)
+
+    assert failed == ["il.yaml"]
+    assert (
+        "supreme-court is missing from the file but has reviewed descriptions"
+        in last_run(committing_conn)["error"]
+    )
+    slugs = rows(committing_conn, "SELECT slug FROM state_offices ORDER BY slug")
+    assert slugs == [("comptroller",), ("governor",), ("supreme-court",)]
+    assert rows(committing_conn, "SELECT count(*) FROM state_office_copy") == [(1,)]
+
+
+def test_an_office_with_only_unreviewed_drafts_can_be_removed(committing_conn):
+    curated_offices.load(committing_conn, {"il.yaml": ILLINOIS.encode()}, SHA)
+    add_description(committing_conn, "supreme-court", "draft")
+    no_court = illinois(offices=(COMPTROLLER, GOVERNOR), holders=(COMPTROLLER_HOLDER,))
+
+    failed = curated_offices.load(committing_conn, {"il.yaml": no_court.encode()}, SHA)
+
+    assert failed == []
+    slugs = rows(committing_conn, "SELECT slug FROM state_offices ORDER BY slug")
+    assert slugs == [("comptroller",), ("governor",)]
