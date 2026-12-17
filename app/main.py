@@ -12,7 +12,7 @@ from app.assets import STATIC_DIR, FingerprintedStaticFiles
 from app.bills import BillType, find_bill
 
 # get_conn is imported so that `from app.main import get_conn` keeps working.
-from app.deps import Conn, get_conn, lifespan, lookup_wait  # noqa: F401
+from app.deps import Borrow, Conn, get_borrow, get_conn, lifespan, lookup_wait  # noqa: F401
 from app.geocoder import GeocoderUnavailable, geocode
 from app.logs import add_request_ids
 from app.lookup import lookup
@@ -86,16 +86,21 @@ def health(conn: Conn) -> dict:
 
 
 @app.post("/lookup")
-def lookup_address(address: Address, conn: Conn, request: Request) -> dict:
+def lookup_address(address: Address, borrow: Borrow, request: Request) -> dict:
     """Return the district and the members of Congress for a street address.
 
     The address is the request body. It is used once and never stored. Each
     visitor gets a few lookups a minute; past that, the answer is 429 with
     Retry-After, and the Census is not asked.
     """
+    # A database connection is borrowed only for each count and for the
+    # lookup itself, never while the Census is being asked (see get_borrow).
+    # Each HTTPException is raised after its with block has committed the
+    # count; raised inside the block, it would roll the count back.
     wait = lookup_wait(request)
     if wait is not None:
-        count_lookup(conn, "rate_limited")
+        with borrow() as conn:
+            count_lookup(conn, "rate_limited")
         raise HTTPException(
             status_code=429,
             detail=f"Too many lookups. Try again in {wait} seconds.",
@@ -105,28 +110,30 @@ def lookup_address(address: Address, conn: Conn, request: Request) -> dict:
     try:
         point = geocode(address)
     except GeocoderUnavailable:
-        count_lookup(conn, "unavailable")
+        with borrow() as conn:
+            count_lookup(conn, "unavailable")
         raise HTTPException(
             status_code=503,
             detail="The address service is unavailable. Try again shortly.",
         )
 
     if point is None:
-        count_lookup(conn, "not_found")
+        with borrow() as conn:
+            count_lookup(conn, "not_found")
         raise HTTPException(status_code=404, detail="That address could not be found.")
 
     longitude, latitude = point
-    result = lookup(conn, longitude, latitude)
+    with borrow() as conn:
+        result = lookup(conn, longitude, latitude)
+        if result is None:
+            count_lookup(conn, "no_district")
+        else:
+            count_lookup(conn, "found", result["district"]["state_fips"])
+
     if result is None:
-        count_lookup(conn, "no_district")
-        # The exception below rolls back the request's transaction, and the
-        # count with it, so the count is committed first.
-        conn.commit()
         raise HTTPException(
             status_code=404, detail="That address is not in a congressional district."
         )
-
-    count_lookup(conn, "found", result["district"]["state_fips"])
     return result
 
 

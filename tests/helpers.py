@@ -1,5 +1,6 @@
 """Made-up officials, members, votes and bills shared by the tests."""
 
+from contextlib import nullcontext
 from datetime import UTC, date, datetime, timedelta
 
 from psycopg.types.multirange import Multirange
@@ -11,6 +12,15 @@ from ingest.officials import UPSERT_SQL
 from ingest.photos import UPSERT_SQL as UPSERT_PHOTO_SQL
 from ingest.photos import to_row as to_photo_row
 from ingest.votes import save
+
+
+def lend(conn):
+    """Stand in for the app's get_borrow: every connection a route borrows is conn.
+
+    nullcontext neither commits nor rolls back, so what the route writes
+    stays in the test's own transaction, as with get_conn's override.
+    """
+    return lambda: nullcontext(conn)
 
 
 def official(

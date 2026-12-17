@@ -17,12 +17,13 @@ from helpers import (
     add_illinois_state_officials,
     add_members,
     add_vote,
+    lend,
     summary,
 )
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.geocoder import GeocoderUnavailable
-from app.main import app, get_conn
+from app.main import app, get_borrow, get_conn
 from app.ratelimit import LOOKUP_LIMIT
 
 CAPITOL = (-89.6548, 39.7984)
@@ -44,6 +45,7 @@ def seated(row):
 def client(conn):
     """An API client whose requests use the test database."""
     app.dependency_overrides[get_conn] = lambda: conn
+    app.dependency_overrides[get_borrow] = lambda: lend(conn)
     yield TestClient(app)
     app.dependency_overrides.clear()
 

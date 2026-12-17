@@ -25,13 +25,14 @@ from helpers import (
     add_terms,
     add_titles,
     add_vote,
+    lend,
     official,
     summary,
 )
 
 from app.assets import static_url
 from app.geocoder import GeocoderUnavailable
-from app.main import app, get_conn
+from app.main import app, get_borrow, get_conn
 from app.pages import SITE_URL
 from app.ratelimit import LOOKUP_LIMIT
 from ingest.congress import bill_label, ordinal, today_in_washington
@@ -56,6 +57,7 @@ def seated(row):
 def client(conn):
     """A client whose requests use the test database."""
     app.dependency_overrides[get_conn] = lambda: conn
+    app.dependency_overrides[get_borrow] = lambda: lend(conn)
     yield TestClient(app)
     app.dependency_overrides.clear()
 

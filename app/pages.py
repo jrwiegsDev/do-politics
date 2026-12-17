@@ -24,7 +24,7 @@ from app.bills import (
     find_recent_laws,
     search_bills,
 )
-from app.deps import Conn, lookup_wait
+from app.deps import Borrow, Conn, lookup_wait
 from app.geocoder import GeocoderUnavailable, geocode
 from app.lookup import lookup
 from app.officials import find_official, find_terms
@@ -311,18 +311,23 @@ def switch_view(request: Request, view: Literal["address", "bills"]) -> HTMLResp
 @router.post("/tiles/officials")
 def officials_tile(
     request: Request,
-    conn: Conn,
+    borrow: Borrow,
     street: Annotated[str, Form()] = "",
     city: Annotated[str, Form()] = "",
     state: Annotated[str, Form()] = "",
     zip_code: Annotated[str, Form()] = "",
 ) -> HTMLResponse:
-    """Return the officials tile for an address, or a message saying why not."""
+    """Return the officials tile for an address, or a message saying why not.
+
+    A database connection is borrowed only for each count and for the lookup
+    itself, never while the Census is being asked (see get_borrow).
+    """
     try:
         address = Address(street=street, city=city, state=state, zip_code=zip_code)
     except ValidationError:
         # The error itself is not used: its text quotes what was typed.
-        count_lookup(conn, "invalid")
+        with borrow() as conn:
+            count_lookup(conn, "invalid")
         return message(
             request,
             "Enter a street address with a ZIP code, or with a city and state.",
@@ -334,7 +339,8 @@ def officials_tile(
     # the Census needs limiting.
     wait = lookup_wait(request)
     if wait is not None:
-        count_lookup(conn, "rate_limited")
+        with borrow() as conn:
+            count_lookup(conn, "rate_limited")
         response = message(
             request,
             "That's a lot of lookups in a short time. Try again in a minute.",
@@ -347,7 +353,8 @@ def officials_tile(
     try:
         point = geocode(address)
     except GeocoderUnavailable:
-        count_lookup(conn, "unavailable")
+        with borrow() as conn:
+            count_lookup(conn, "unavailable")
         return message(
             request,
             "The address service is unavailable. Try again shortly.",
@@ -359,7 +366,8 @@ def officials_tile(
         # The Census only knows streets in its own map data, and streets in
         # newer neighborhoods can be missing for years (issue #180), so a
         # correctly typed address can end up here too.
-        count_lookup(conn, "not_found")
+        with borrow() as conn:
+            count_lookup(conn, "not_found")
         return message(
             request,
             "Sorry! We couldn't find that address in the Census Bureau's address "
@@ -370,9 +378,15 @@ def officials_tile(
         )
 
     longitude, latitude = point
-    result = lookup(conn, longitude, latitude)
+    with borrow() as conn:
+        result = lookup(conn, longitude, latitude)
+        if result is None:
+            count_lookup(conn, "no_district")
+        else:
+            # Only the state is counted; the district, like the address, is not kept.
+            count_lookup(conn, "found", result["district"]["state_fips"])
+
     if result is None:
-        count_lookup(conn, "no_district")
         return message(
             request,
             "That address is not in a congressional district.",
@@ -380,9 +394,7 @@ def officials_tile(
             clear_tiles=True,
         )
 
-    # Only the state is counted; the district, like the address, is not kept.
     state_fips = result["district"]["state_fips"]
-    count_lookup(conn, "found", state_fips)
     return templates.TemplateResponse(
         request, "_officials.html", result | {"state_name": NAME_BY_FIPS[state_fips]}
     )
