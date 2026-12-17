@@ -79,6 +79,24 @@ ON CONFLICT (state_fips, slug) DO UPDATE SET
 RETURNING id;
 """
 
+# An office the file no longer lists, with descriptions Joe approved or
+# rejected. Deleting the office would take them with it (ON DELETE CASCADE),
+# and a review can't be rebuilt, so the state's load stops instead: a renamed
+# slug needs the descriptions moved by hand first.
+REVIEWED_MISSING_OFFICES_SQL = """
+SELECT office.slug
+FROM state_offices AS office
+WHERE office.state_fips = %(state_fips)s
+  AND NOT (office.slug = ANY(%(slugs)s))
+  AND EXISTS (
+      SELECT 1
+      FROM state_office_copy AS copy
+      WHERE copy.office_id = office.id
+        AND copy.status IN ('approved', 'rejected')
+  )
+ORDER BY office.slug;
+"""
+
 DELETE_MISSING_OFFICES_SQL = """
 DELETE FROM state_offices
 WHERE state_fips = %(state_fips)s
@@ -402,10 +420,19 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                 cur.execute(INSERT_OTHER_MEMBER_SQL, other_member)
                 written += 1
 
-        cur.execute(
-            DELETE_MISSING_OFFICES_SQL,
-            {"state_fips": state_fips, "slugs": list(office_ids)},
-        )
+        listed = {"state_fips": state_fips, "slugs": list(office_ids)}
+        reviewed = [
+            slug for (slug,) in cur.execute(REVIEWED_MISSING_OFFICES_SQL, listed)
+        ]
+        if reviewed:
+            raise ValueError(
+                "; ".join(
+                    f"{slug} is missing from the file but has reviewed descriptions"
+                    for slug in reviewed
+                )
+                + " (a renamed office needs its descriptions moved first)"
+            )
+        cur.execute(DELETE_MISSING_OFFICES_SQL, listed)
 
         districts_by_office = {
             office.slug: office.districts for office in state_file.offices

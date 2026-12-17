@@ -999,3 +999,186 @@ def test_an_override_off_the_map_fails_the_state_naming_the_person(committing_co
         "Nia Newrep: lower district '999' is not on the map (999)"
         in last_run(committing_conn)["error"]
     )
+
+
+# A chamber that suddenly loses most of its members is more likely a broken or
+# cut-off source than an election, so the state keeps what it had.
+
+
+def representatives(count, start=1):
+    """Person files for made-up representatives in districts start, start + 1, ..."""
+    return people(
+        **{
+            f"rep{n}": person(
+                f"00000000-0000-4000-8000-{n:012d}", f"Rep Number{n}", "lower", str(n)
+            )
+            for n in range(start, start + count)
+        }
+    )
+
+
+def test_a_chamber_that_loses_more_than_half_its_members_fails_the_state(
+    illinois_offices,
+):
+    conn = illinois_offices
+    assert openstates_people.load(conn, ALL | representatives(6, 20), SHA, TODAY) == []
+    before = holders(conn)
+
+    failed = openstates_people.load(conn, ALL | representatives(2, 20), SHA, TODAY)
+
+    assert failed == ["IL"]
+    assert (
+        "state-house: Open States lists 3 holders, down from 7 stored"
+        in last_run(conn)["error"]
+    )
+    assert holders(conn) == before
+
+
+def test_a_chamber_that_loses_half_or_fewer_still_loads(illinois_offices):
+    conn = illinois_offices
+    assert openstates_people.load(conn, ALL | representatives(6, 20), SHA, TODAY) == []
+
+    failed = openstates_people.load(conn, ALL | representatives(3, 20), SHA, TODAY)
+
+    assert failed == []
+    house = [row for row in holders(conn) if row[0] == "state-house"]
+    assert len(house) == 4
+
+
+def test_a_small_office_losing_most_of_its_members_is_not_held_back(
+    illinois_offices,
+):
+    # With so few stored, a broken source can't be told from real turnover.
+    conn = illinois_offices
+    assert openstates_people.load(conn, ALL | representatives(2, 20), SHA, TODAY) == []
+
+    failed = openstates_people.load(conn, ALL, SHA, TODAY)
+
+    assert failed == []
+    house = [row[2] for row in holders(conn) if row[0] == "state-house"]
+    assert house == ["Riley Rep"]
+
+
+# An override Open States may have moved past: someone is listed in its seat
+# from a day on or after the override began.
+
+
+def test_a_vacant_seat_open_states_has_since_filled_is_named(committing_conn, capsys):
+    with_overrides(committing_conn, vacant_override(since="2026-12-01"))
+    new_member = person(NEW_REP_ID, "Nia Newrep", "lower", "7", start="2026-12-02")
+    riley_left = person(REP_ID, "Riley Rep", "lower", "7", end="2026-12-01")
+
+    failed = openstates_people.load(
+        committing_conn,
+        ALL | people(rep=riley_left, nia=new_member, neighbor=NEIGHBOR),
+        SHA,
+        TODAY,
+    )
+
+    assert failed == []
+    assert (
+        "IL: state-house district '7': Open States lists Nia Newrep from"
+        " 2026-12-02, after the override's 2026-12-01; check whether the"
+        " override is out of date"
+    ) in capsys.readouterr().out
+    house = [row[2] for row in holders(committing_conn) if row[0] == "state-house"]
+    assert house == ["Noel Neighbor"]
+
+
+def test_a_holder_override_with_someone_newer_listed_is_named(committing_conn, capsys):
+    with_overrides(committing_conn, holder_override(since="2026-12-01"))
+    someone_else = person(
+        "7c6b5a49-3827-4161-8f9e-0d1c2b3a4958", "Ola Other", "lower", "7",
+        start="2026-12-02",
+    )  # fmt: skip
+    riley_left = person(REP_ID, "Riley Rep", "lower", "7", end="2026-12-01")
+
+    openstates_people.load(
+        committing_conn, ALL | people(rep=riley_left, ola=someone_else), SHA, TODAY
+    )
+
+    assert "Open States lists Ola Other from 2026-12-02" in capsys.readouterr().out
+
+
+def test_an_override_for_a_seat_open_states_still_lags_on_is_not_named(
+    committing_conn, capsys
+):
+    # Open States still lists Riley, who began long before the override: the
+    # lag the override was written for.
+    with_overrides(committing_conn, vacant_override(since="2026-12-01"))
+
+    openstates_people.load(committing_conn, ALL | people(neighbor=NEIGHBOR), SHA, TODAY)
+
+    assert "out of date" not in capsys.readouterr().out
+
+
+# One office with a problem keeps what it had; the rest of the state loads,
+# and the run is still recorded as failed so the nightly job reports it.
+
+NEW_SENATOR = person(
+    "2b3c4d5e-6f70-4182-9394-a5b6c7d8e9f0", "Sky Newsenator", "upper", "13",
+    start="2026-12-01",
+)  # fmt: skip
+
+
+def test_an_office_with_a_problem_keeps_its_holders_and_the_rest_loads(
+    illinois_offices,
+):
+    conn = illinois_offices
+    assert openstates_people.load(conn, ALL, SHA, TODAY) == []
+    senator_left = person(SENATOR_ID, "Sam Senator", "upper", "13", end="2026-12-01")
+
+    # No governor listed any more, and a new senator in district 13.
+    failed = openstates_people.load(
+        conn,
+        people(senator=senator_left, rep=REP, newsenator=NEW_SENATOR),
+        SHA,
+        TODAY,
+    )
+
+    assert failed == ["IL"]
+    by_office = {row[0]: row[2] for row in holders(conn)}
+    assert by_office["governor"] == "Gale Governor"
+    assert by_office["state-senate"] == "Sky Newsenator"
+    run = last_run(conn)
+    assert run["status"] == "failed"
+    assert run["error"] == (
+        "ValueError: kept the stored holders of governor and loaded the rest:"
+        " governor: Open States lists nobody in this office"
+    )
+    assert run["rows_loaded"] == 2
+
+
+def test_a_file_that_cant_be_read_leaves_the_whole_state_alone(illinois_offices):
+    conn = illinois_offices
+    assert openstates_people.load(conn, ALL, SHA, TODAY) == []
+    before = holders(conn)
+    broken = people(broken=b"id: [not, a, person")
+
+    failed = openstates_people.load(
+        conn, people(senator=NEW_SENATOR, rep=REP, governor=GOVERNOR) | broken, SHA,
+        TODAY,
+    )  # fmt: skip
+
+    assert failed == ["IL"]
+    assert holders(conn) == before
+    assert last_run(conn)["rows_loaded"] == 0
+
+
+def test_a_sharp_drop_holds_back_only_that_chamber(illinois_offices):
+    conn = illinois_offices
+    assert openstates_people.load(conn, ALL | representatives(6, 20), SHA, TODAY) == []
+    senator_left = person(SENATOR_ID, "Sam Senator", "upper", "13", end="2026-12-01")
+
+    failed = openstates_people.load(
+        conn,
+        people(governor=GOVERNOR, senator=senator_left, rep=REP, sky=NEW_SENATOR),
+        SHA,
+        TODAY,
+    )
+
+    assert failed == ["IL"]
+    house = [row[2] for row in holders(conn) if row[0] == "state-house"]
+    senate = [row[2] for row in holders(conn) if row[0] == "state-senate"]
+    assert len(house) == 7
+    assert senate == ["Sky Newsenator"]

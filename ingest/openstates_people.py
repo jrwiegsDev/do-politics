@@ -23,7 +23,7 @@ Usage:
 
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
@@ -37,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ingest.db import connect
 from ingest.github_archive import download, latest_commit, read_files
 from ingest.logs import configure_logging
-from ingest.runs import record_run
+from ingest.runs import Run, record_run
 from ingest.states import FIPS_BY_POSTAL
 
 JOB = "openstates_people"
@@ -256,8 +256,24 @@ USING state_offices AS office
 WHERE holder.office_id = office.id
   AND office.state_fips = %(state_fips)s
   AND holder.source = 'openstates'
-  AND NOT (holder.id = ANY(%(kept_ids)s));
+  AND NOT (holder.id = ANY(%(kept_ids)s))
+  AND NOT (holder.office_id = ANY(%(held_office_ids)s));
 """
+
+# How many holders an office stores from Open States today. A load that would
+# leave an office with fewer than half of them keeps that office as it was: a
+# broken or cut-off source is likelier than an election. Below MIN_HOLDERS_TO_COMPARE
+# real turnover can look the same, so those offices are not compared.
+STORED_HOLDERS_SQL = """
+SELECT office.id, count(*)
+FROM state_officials AS holder
+JOIN state_offices AS office ON office.id = holder.office_id
+WHERE office.state_fips = %(state_fips)s
+  AND holder.source = 'openstates'
+  AND holder.terms @> %(on_date)s::date
+GROUP BY office.id;
+"""
+MIN_HOLDERS_TO_COMPARE = 4
 
 # A person curated in another office has left their Open States office by
 # the first day the two overlap, such as a state senator who becomes
@@ -413,12 +429,15 @@ def holder_rows(
     today: date,
     curated_today: frozenset[UUID] = frozenset(),
     overrides: list[Override] | None = None,
-) -> tuple[list[dict], int, list[str]]:
+) -> tuple[list[dict], int, list[str], list[tuple[str, str]]]:
     """Work out one state's rows, without touching the database.
 
-    Returns the rows, how many current roles had no office here, and notes
-    on overrides Open States may have caught up with. Raises ValueError
-    listing every problem, so one run shows them all.
+    Returns the rows, how many current roles had no office here, notes on
+    overrides Open States may have moved past, and each problem as its
+    office's slug and a message. An office with a problem has no rows here:
+    it keeps what it had, and the rest of the state still loads. A problem
+    tied to no office raises ValueError listing every problem, so one run
+    shows them all.
     """
     by_slug = {
         office.slug: office for office in offices if office.category != "legislature"
@@ -433,7 +452,7 @@ def holder_rows(
         try:
             person = parse_person(content)
         except ValueError as error:
-            problems.append(f"{path}: {error}")
+            problems.append((None, f"{path}: {error}"))
             continue
         for role in person.roles:
             if not holds_on(role, today):
@@ -453,7 +472,7 @@ def holder_rows(
                         role.district, office.district_chamber, names, map_codes
                     )
                 except ValueError as error:
-                    problems.append(f"{person.name}: {error}")
+                    problems.append((office.slug, f"{person.name}: {error}"))
                     continue
                 if not codes:
                     # A seat with no district on the map, such as a
@@ -495,10 +514,16 @@ def holder_rows(
     filled = {row["office_slug"] for row in rows}
     for office in offices:
         if office.slug not in filled:
-            problems.append(f"{office.slug}: Open States lists nobody in this office")
-    if problems:
-        raise ValueError("; ".join(problems))
-    return rows, skipped, notes
+            problems.append(
+                (office.slug, f"{office.slug}: Open States lists nobody in this office")
+            )
+    # A problem tied to no office, such as a file that can't be read, could
+    # touch any seat, so the whole state keeps what it had.
+    if any(slug is None for slug, _ in problems):
+        raise ValueError("; ".join(dict.fromkeys(message for _, message in problems)))
+    held = {slug for slug, _ in problems}
+    rows = [row for row in rows if row["office_slug"] not in held]
+    return rows, skipped, notes, problems
 
 
 def apply_overrides(
@@ -508,7 +533,7 @@ def apply_overrides(
     names: Mapping[tuple[str, str], tuple[list[str], str | None]],
     map_codes: Mapping[str, set[str]],
     state_fips: str,
-) -> tuple[list[dict], list[str], list[str]]:
+) -> tuple[list[dict], list[tuple[str | None, str]], list[str]]:
     """Put state-officeholders' overrides on top of Open States' rows.
 
     Each override replaces every Open States role in its seat (office and
@@ -530,29 +555,45 @@ def apply_overrides(
         for override in overrides
         if override.person_id is not None
     }
-    kept, problems, notes = [], [], []
+    kept: list[dict] = []
+    problems: list[tuple[str | None, str]] = []
+    notes: list[str] = []
     for row in rows:
         override = seats.get((row["office_id"], row["district_name"]))
         if override is None:
             kept.append(row)
             continue
+        where = f"{row['office_slug']} district '{override.district}'"
         if override.kind == "holder" and (
             row["person_id"] == override.person_id or row["name"] == override.name
         ):
             notes.append(
-                f"{row['office_slug']} district '{override.district}': Open States"
-                f" now lists {row['name']}; the override may no longer be needed"
+                f"{where}: Open States now lists {row['name']}; the override may"
+                " no longer be needed"
+            )
+        elif (
+            row["took_office_on"] is not None and row["took_office_on"] > override.since
+        ):
+            # Someone Open States added after the override was written, such
+            # as the member elected to a seat the override holds vacant.
+            notes.append(
+                f"{where}: Open States lists {row['name']} from"
+                f" {row['took_office_on']}, after the override's"
+                f" {override.since}; check whether the override is out of date"
             )
 
     for row in kept:
         override = seated.get(row["person_id"])
         if override is not None:
-            problems.append(
+            message = (
                 f"{row['name']}: an override seats them in"
                 f" {by_id[override.office_id].slug} district '{override.district}',"
-                f" but Open States still lists them in {row['office_slug']} district"
-                f" '{row['district_name']}', which has no override"
+                f" but Open States still lists them in {row['office_slug']}"
+                f" district '{row['district_name']}', which has no override"
             )
+            # Both offices wait, or the person would show in both.
+            problems.append((row["office_slug"], message))
+            problems.append((by_id[override.office_id].slug, message))
 
     for override in overrides:
         if override.kind != "holder":
@@ -560,8 +601,13 @@ def apply_overrides(
         office = by_id.get(override.office_id)
         if office is None or office.district_chamber is None:
             problems.append(
-                f"override district '{override.district}': its office takes no"
-                " Open States holders"
+                (
+                    None,
+                    (
+                        f"override district '{override.district}': its office takes"
+                        " no Open States holders"
+                    ),
+                )
             )
             continue
         try:
@@ -569,7 +615,7 @@ def apply_overrides(
                 override.district, office.district_chamber, names, map_codes
             )
         except ValueError as error:
-            problems.append(f"{override.name}: {error}")
+            problems.append((office.slug, f"{override.name}: {error}"))
             continue
         kept.append(
             {
@@ -601,7 +647,7 @@ def apply_overrides(
 
 def over_seats(
     rows: list[dict], offices: list[Office], curated_today: frozenset[UUID]
-) -> list[str]:
+) -> list[tuple[str, str]]:
     """Name each district, or statewide office, with more holders than seats.
 
     More holders than seats means Open States still lists someone who left,
@@ -632,19 +678,54 @@ def over_seats(
         if len(names) > seats:
             where = f"{slug} district '{district}'" if district is not None else slug
             problems.append(
-                f"{where}: {len(names)} holders for {seats} seats"
-                f" ({', '.join(sorted(names))})"
+                (
+                    slug,
+                    (
+                        f"{where}: {len(names)} holders for {seats} seats"
+                        f" ({', '.join(sorted(names))})"
+                    ),
+                )
             )
     return problems
 
 
+def sharp_drops(
+    rows: list[dict], offices: list[Office], stored: dict[int, int]
+) -> list[tuple[Office, str]]:
+    """Name each office that would keep fewer than half the holders it stores.
+
+    stored is each office's Open States holders serving today, by office id.
+    """
+    listed = Counter(row["office_id"] for row in rows)
+    return [
+        (
+            office,
+            (
+                f"{office.slug}: Open States lists {listed[office.id]} holders,"
+                f" down from {stored[office.id]} stored; a cut-off source is"
+                " likelier than an election"
+            ),
+        )
+        for office in offices
+        if stored.get(office.id, 0) >= MIN_HOLDERS_TO_COMPARE
+        and listed[office.id] * 2 < stored[office.id]
+    ]
+
+
 def load_state(
-    conn, state_fips: str, people: dict[str, bytes], sha: str, today: date
+    conn,
+    state_fips: str,
+    people: dict[str, bytes],
+    sha: str,
+    today: date,
+    run: Run | None = None,
 ) -> int:
     """Write one state's Open States holders. Returns rows written.
 
-    Runs inside the caller's transaction, so the state changes all at once
-    or not at all.
+    Runs inside the caller's transaction. An office with a problem keeps the
+    holders it had and the rest of the state is written; with run given,
+    that much is committed before ValueError names the problems. A problem
+    tied to no office changes nothing.
     """
     with conn.cursor() as cur:
         offices = [
@@ -672,7 +753,7 @@ def load_state(
                 OVERRIDES_SQL, {"state_fips": state_fips, "on_date": today}
             )
         ]
-        rows, skipped, notes = holder_rows(
+        rows, skipped, notes, problems = holder_rows(
             state_fips,
             people,
             offices,
@@ -683,9 +764,29 @@ def load_state(
             curated_today,
             overrides,
         )
+        stored = dict(
+            cur.execute(
+                STORED_HOLDERS_SQL, {"state_fips": state_fips, "on_date": today}
+            ).fetchall()
+        )
+        held = {slug for slug, _ in problems}
+        drops = [
+            (office.slug, message)
+            for office, message in sharp_drops(rows, offices, stored)
+            if office.slug not in held
+        ]
+        problems += drops
+        held |= {slug for slug, _ in drops}
+        rows = [row for row in rows if row["office_slug"] not in held]
+        held_office_ids = [office.id for office in offices if office.slug in held]
         kept_ids = [cur.execute(UPSERT_HOLDER_SQL, row).fetchone()[0] for row in rows]
         cur.execute(
-            DELETE_MISSING_HOLDERS_SQL, {"state_fips": state_fips, "kept_ids": kept_ids}
+            DELETE_MISSING_HOLDERS_SQL,
+            {
+                "state_fips": state_fips,
+                "kept_ids": kept_ids,
+                "held_office_ids": held_office_ids,
+            },
         )
         ended = [
             name
@@ -704,6 +805,17 @@ def load_state(
         )
     for note in notes:
         print(f"{POSTAL_BY_FIPS[state_fips]}: {note}")
+    if problems:
+        # The rest of the state is saved, and the run is still recorded as
+        # failed, so the nightly job fails and someone looks.
+        if run is not None:
+            run.rows_loaded = len(rows)
+            run.commit(conn)
+        held_back = sorted({slug for slug, _ in problems})
+        raise ValueError(
+            f"kept the stored holders of {', '.join(held_back)} and loaded the rest: "
+            + "; ".join(dict.fromkeys(message for _, message in problems))
+        )
     return len(rows)
 
 
@@ -723,7 +835,9 @@ def load(conn, files: dict[str, bytes], sha: str, today: date) -> list[str]:
         try:
             with record_run(conn, JOB, f"{sha[:12]}/{postal.lower()}") as run:
                 people = grouped.get(postal, {})
-                run.rows_loaded = load_state(conn, state_fips, people, sha, today)
+                run.rows_loaded = load_state(
+                    conn, state_fips, people, sha, today, run=run
+                )
         except Exception as exc:  # noqa: BLE001
             failed.append(postal)
             print(f"FAILED {postal}: {exc}")
