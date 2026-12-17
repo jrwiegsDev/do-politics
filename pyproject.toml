@@ -32,7 +32,7 @@ dev = [
     "pytest-cov>=7.1.0",
     "pytest-playwright==0.10.0",
     "ruff>=0.17.6",
-    "ty>=0.0.113",
+    "ty>=1.4.0",
 ]
 
 [tool.ruff]
