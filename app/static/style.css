@@ -246,6 +246,17 @@ body {
   }
 }
 
+/* In the Bill Search view on a wide screen, Bill Search and its bill run
+   the page's full width too, so a bill opened from a search is as wide as
+   one opened from a member's votes. They used to keep the narrow column
+   (640 pixels on a 1440-pixel screen), which left empty space on both
+   sides of the bill. */
+@media (min-width: 50rem) {
+  .page:has([data-current-view="bills"]) .tiles {
+    max-width: none;
+  }
+}
+
 /* After a lookup or a search the greeting steps aside. On a wide screen,
    in the address view, the address form folds into one row, and the
    officials and member tiles share a fixed height of most of a screen and

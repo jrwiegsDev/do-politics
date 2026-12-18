@@ -153,3 +153,26 @@ def test_on_a_wide_screen_a_bill_from_bill_search_leaves_the_page_where_it_is(
     open_from_search(page)
 
     assert page.evaluate("() => scrollY") == 0
+
+
+def test_on_a_wide_screen_a_bill_from_search_is_as_wide_as_one_from_a_vote(
+    page: Page,
+):
+    # Bill Search's view once kept the narrow single-column width (640 pixels
+    # on a 1440-pixel screen), leaving empty space on both sides of a bill.
+    look_up_the_capitol(page, WIDE)
+    page.get_by_role("button", name="Casey Rep").click()
+    page.locator("#member-tile").get_by_role("button", name="Example Act").click()
+    expect(page.locator("#bill-tile [data-opened-from='votes']")).to_be_attached()
+    from_a_vote = tile_box(page, "bill-tile")
+
+    page.goto("/")
+    open_from_search(page)
+    expect(page.locator("#bill-tile [data-opened-from='search']")).to_be_attached()
+    from_search = tile_box(page, "bill-tile")
+    search = tile_box(page, "search-tile")
+
+    assert from_search["width"] == from_a_vote["width"]
+    assert from_search["x"] == from_a_vote["x"]
+    # Bill Search runs the same width as its bill.
+    assert search["width"] == from_search["width"]
