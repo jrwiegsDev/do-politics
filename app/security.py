@@ -62,17 +62,24 @@ def policy_for(path: str) -> str:
     return DOCS_POLICY if path in DOCS_PATHS else SITE_POLICY
 
 
+def apply_headers(response: Response, path: str) -> None:
+    """Add the headers to one response, without replacing any a route set."""
+    response.headers.setdefault("Content-Security-Policy", policy_for(path))
+    for name, value in HEADERS.items():
+        response.headers.setdefault(name, value)
+
+
 def add_security_headers(app: FastAPI) -> None:
-    """Add the headers to every response the app sends, without replacing any a route set."""
+    """Add the headers to every response the app sends, without replacing any a route set.
+
+    A request that crashes is answered outside this middleware; app/errors.py
+    adds the same headers to that answer.
+    """
 
     @app.middleware("http")
     async def security_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         response = await call_next(request)
-        response.headers.setdefault(
-            "Content-Security-Policy", policy_for(request.url.path)
-        )
-        for name, value in HEADERS.items():
-            response.headers.setdefault(name, value)
+        apply_headers(response, request.url.path)
         return response

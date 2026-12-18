@@ -69,7 +69,7 @@ Requires [Docker Desktop](https://www.docker.com/products/docker-desktop/) or an
    uv run --env-file .env uvicorn app.main:app --reload
    ```
 
-   The web app is then at `http://127.0.0.1:8000/` and the API's interactive documentation at `http://127.0.0.1:8000/docs`.
+   The web app is then at `http://127.0.0.1:8000/` and the API's interactive documentation at `http://127.0.0.1:8000/docs` (served on a laptop and in CI, and turned off on Render).
 
 The database listens on `127.0.0.1:5433` by default, so it doesn't collide with a Postgres already running on 5432. Change `POSTGRES_PORT` in `.env` to use another port.
 
@@ -139,7 +139,7 @@ uv run --env-file .env pytest -m census
 
 To watch a test, add `--headed --slowmo 500`. To step through one line at a time with the Playwright Inspector, put `PWDEBUG=1` before the command. To record a trace and replay it afterwards, add `--tracing on`, then open it with `uv run playwright show-trace test-results/*/trace.zip`. Traces are written to `test-results/`, which git ignores.
 
-CI runs the browser tests as their own job, `e2e`, next to the lint and test jobs.
+CI runs the browser tests as their own job, `e2e`, next to the lint and test jobs. Both test jobs keep the Census map files the test database loads (`data/tiger/*.zip`) in GitHub's cache, and `ingest/tiger.py` reuses a zip it finds, so an outage at the Census can't fail CI while a run in the last 7 days saved them. Before installing Chromium's system libraries, the `e2e` job removes the Microsoft package source the runner image lists: it answered `403 Forbidden` on 2026-12-13 and failed #178's install, and nothing here uses it.
 
 ## Code checks
 

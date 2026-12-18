@@ -41,3 +41,22 @@ def test_only_the_docs_paths_get_the_looser_policy():
     assert policy_for("/docs") == DOCS_POLICY
     assert policy_for("/docs/../") == SITE_POLICY
     assert policy_for("/documents") == SITE_POLICY
+
+
+def test_a_crashed_request_still_carries_the_headers_and_its_id():
+    # A crash is answered by Starlette's outermost layer, outside the
+    # middleware that adds the headers and the request ID, so the error
+    # handler adds them itself. /health crashes here on a connection of None.
+    app.dependency_overrides[get_conn] = lambda: None
+    try:
+        crashing = TestClient(app, raise_server_exceptions=False)
+        response = crashing.get("/health", headers={"Rndr-Id": "abc-123"})
+    finally:
+        app.dependency_overrides.clear()
+
+    assert response.status_code == 500
+    assert response.text == "Internal Server Error"
+    assert response.headers["Content-Security-Policy"] == SITE_POLICY
+    for name, value in HEADERS.items():
+        assert response.headers[name] == value
+    assert response.headers["X-Request-ID"] == "abc-123"

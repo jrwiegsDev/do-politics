@@ -1,5 +1,6 @@
 """The DoPolitics API."""
 
+import os
 from datetime import date
 from typing import Annotated, Literal
 from uuid import UUID
@@ -10,9 +11,10 @@ from pydantic import BaseModel
 from app.address import Address
 from app.assets import STATIC_DIR, FingerprintedStaticFiles
 from app.bills import BillType, find_bill
+from app.deps import Borrow, Conn, get_borrow, get_conn, lifespan, lookup_wait  # noqa: F401
 
 # get_conn is imported so that `from app.main import get_conn` keeps working.
-from app.deps import Borrow, Conn, get_borrow, get_conn, lifespan, lookup_wait  # noqa: F401
+from app.errors import server_error
 from app.geocoder import GeocoderUnavailable, geocode
 from app.logs import add_request_ids
 from app.lookup import lookup
@@ -23,7 +25,20 @@ from app.security import add_security_headers
 from app.usage import count_lookup
 from app.votes import ALL_CATEGORIES, FINAL_CATEGORIES, find_recent_votes
 
-app = FastAPI(title="DoPolitics", lifespan=lifespan)
+# FastAPI's interactive API docs (/docs and /redoc) load their scripts and
+# styles from a CDN, and the privacy policy says the site loads nothing from
+# other sites, so they are served only off Render: on a laptop and in CI.
+# Render sets RENDER=true on its servers. /openapi.json, the API's
+# description, stays everywhere: it is plain JSON from this site.
+ON_RENDER = os.environ.get("RENDER") == "true"
+
+app = FastAPI(
+    title="DoPolitics",
+    lifespan=lifespan,
+    docs_url=None if ON_RENDER else "/docs",
+    redoc_url=None if ON_RENDER else "/redoc",
+)
+app.add_exception_handler(Exception, server_error)
 add_security_headers(app)
 # Added last, so it runs first: every request gets an ID and a log line,
 # whatever happens inside.

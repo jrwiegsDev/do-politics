@@ -59,8 +59,9 @@ branch = true
 [tool.coverage.report]
 show_missing = true
 # CI fails below this. It sits just under the measured figure so coverage
-# cannot slide unnoticed; it is a floor, not a target.
-fail_under = 80
+# cannot slide unnoticed; it is a floor, not a target. Raise it when the
+# measured figure has grown well past it (91.5% on 2026-12-18).
+fail_under = 90
 
 [tool.uv.sources]
 state-officeholders = { git = "https://github.com/jrwiegsDev/state-officeholders", rev = "44a63a70dd45c77de5be450545a18d5ee32181e5" }
