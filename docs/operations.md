@@ -1,8 +1,26 @@
 # Operations
 
-The routines for running DoPolitics in production: reviewing generated summaries, the monthly backup and its restore check, recovering the database, fixing failed jobs, and the day a new Congress is sworn in. Each command says which folder to run it from and why.
+The routines for running DoPolitics in production: deploying, reviewing generated summaries, the monthly backup and its restore check, recovering the database, fixing failed jobs, and the day a new Congress is sworn in. Each command says which folder to run it from and why.
 
 The production database, `dopolitics-db`, has an empty IP allow list: nothing on the internet can connect to it, a laptop included. Anything that reads or writes it runs inside Render, which is why review happens over SSH into the web service.
+
+## Deploying
+
+The site runs on [Render](https://render.com), described in `render.yaml` (a Render Blueprint), so every infrastructure change is reviewed in a pull request like code. One project, `dopolitics`, in the Ohio region:
+
+| Resource | What it does |
+|---|---|
+| `dopolitics` (web, Starter) | The app. Built with `uv sync --frozen --no-dev` (exactly the versions in `uv.lock`, without test tools), Python from `.python-version`. Each deploy runs `alembic upgrade head` first, then starts one uvicorn worker. Deploys automatically when a commit to `main` passes CI; the cron jobs rebuild on the same rule. Serves `dopolitics.org`. |
+| `dopolitics-db` (Postgres 18, 1 GB RAM, 5 GB disk) | Reachable only from Render's private network: its IP allow list is empty. |
+| `load-votes`, `load-bills` | Daily new roll calls, then every bill of the 119th Congress onward that is new or changed (at most 8,000 a run), starting with any bill a new vote names. The Senate's votes load even when the House's fail, and the run is still marked failed if either chamber failed. |
+| `draft-new-summaries`, `revise-summaries` | Daily drafts for new bills and bills that moved to a newer stage (at most 20; only bills with a roll call or that became law), and rewrites: approved summaries whose note asks for a change, and rejected ones. Each within $5 of worst-case cost, sending what fits. |
+| `load-members-and-officials` | Daily, an hour before `load-votes`, so a member sworn in midweek is stored before their first vote. A vote naming someone not in `members` can't be saved. Then a photo of any sitting member who has none yet (`ingest.photos --missing-only`). |
+| `load-photos` | Monthly: every sitting member's photo checked again, to pick up a changed one. |
+| `load-state-officials` | Daily: each state's offices from state-officeholders, then the court and commission maps built from its county lists, then the legislators and statewide officials from Open States. Each step runs even if an earlier one failed for a state, and the job fails if any step did. |
+
+Each service gets only the secrets it uses: the web app has only the database URL, and the Congress.gov and Claude API keys sit in two environment groups attached only to the jobs that call those APIs. Their values are entered in the Render Dashboard and never appear in the file. Cron schedules are in UTC, at hours that are overnight in every US time zone.
+
+The routines for running it, [docs/operations.md](operations.md): reviewing summaries over `render ssh` (the database accepts no connections from the internet, so review runs inside Render), the monthly backup and the check that it restores (automated by `scripts/backup.py`, run on the Mac by launchd on the 4th of each month), recovering the database, and fixing a summary job whose Anthropic key is rejected.
 
 ## Reviewing summaries on Render
 
@@ -373,7 +391,7 @@ The Open States step places each legislator on the state senate and house maps i
    python -m ingest.state_legislative_districts --state 29 --chamber lower
    ```
 
-   or every state with `--state all` (a few minutes; one line per file, and a refused file fails alone while the rest load). The README's state maps section lists the extra steps for a chamber whose map changes on a seating day.
+   or every state with `--state all` (a few minutes; one line per file, and a refused file fails alone while the rest load). [State legislative districts](districts.md#state-legislative-districts) lists the extra steps for a chamber whose map changes on a seating day.
 4. `exit`
 
 Loading the same map again updates its rows in place (an upsert on level, chamber, GEOID and start date) rather than adding new ones.
@@ -382,7 +400,7 @@ When the Census keeps refusing one file of the newest release but serves the rel
 
 ### Loading county maps in production
 
-Courts and commissions elected by districts of whole counties are built from county shapes (README, "County maps"). Load them once, and again only for a new Census release, from an ephemeral copy:
+Courts and commissions elected by districts of whole counties are built from county shapes ([County maps](districts.md#county-maps)). Load them once, and again only for a new Census release, from an ephemeral copy:
 
 1. `render ssh dopolitics --ephemeral`
 2. `cd /opt/render/project/src`
@@ -394,7 +412,7 @@ Loading again updates the same rows in place.
 
 ### Loading state court and commission maps in production
 
-Maps that split counties come from the states' own shapefiles, listed in state-officeholders (README, "State court and commission maps"). The nightly `load-state-officials` job loads them after the offices, downloading a map only when its listed files change, so nothing needs doing by hand. To load one again anyway (a state replaced a file at the same address, say), after the offices job has stored the current list:
+Maps that split counties come from the states' own shapefiles, listed in state-officeholders ([State court and commission maps](districts.md#state-court-and-commission-maps)). The nightly `load-state-officials` job loads them after the offices, downloading a map only when its listed files change, so nothing needs doing by hand. To load one again anyway (a state replaced a file at the same address, say), after the offices job has stored the current list:
 
 1. `render ssh dopolitics --ephemeral`
 2. `cd /opt/render/project/src`
@@ -404,7 +422,7 @@ Maps that split counties come from the states' own shapefiles, listed in state-o
 
 ### Loading state officials' photos in production
 
-State officials' photos come from official state sites whose terms allow it, then from Wikimedia Commons through Wikidata (README, "State officials' photos"). No job runs this yet, so load them by hand from an ephemeral copy. The photo terms, official portraits and Open States images reach the database only through the state offices job, so `load-state-officials` must have run on the current code first: after a deploy that changes them, wait for the nightly run (07:30 UTC) or use **Trigger Run** on that job.
+State officials' photos come from official state sites whose terms allow it, then from Wikimedia Commons through Wikidata ([State officials' photos](officials.md#state-officials-photos)). No job runs this yet, so load them by hand from an ephemeral copy. The photo terms, official portraits and Open States images reach the database only through the state offices job, so `load-state-officials` must have run on the current code first: after a deploy that changes them, wait for the nightly run (07:30 UTC) or use **Trigger Run** on that job.
 
 1. `render ssh dopolitics --ephemeral`
 2. `cd /opt/render/project/src`
@@ -441,7 +459,7 @@ FAILED IL: kept the stored holders of governor, state-senate and loaded the rest
 The offices named after "kept the stored holders of" kept the holders they had; the rest of that state and every other state loaded. In January, a statewide office kept this way shows "A new term has begun; we're updating this seat." on the site once the stored term ends. Every problem in the state is listed, so one run shows them all. A line with no "kept the stored holders of" means a person's file could not be read, and the whole state kept what it had. By kind:
 
 - **`Open States lists nobody in this office`:** Open States has no current holder (it lists no Illinois Secretary of State, and a governor's role can end on inauguration day before the new term is added). If it is a gap that will last, mark the office `holders_from: curated` in state-officeholders and list the holder there; otherwise the next night's run usually loads it.
-- **`... is not on the map`:** the district is not on today's map in the `districts` table. Either that state's map is not loaded (load it with `ingest.state_legislative_districts`; see the README), or Open States writes the district as a name: add it to the state's `district_names` in state-officeholders.
+- **`... is not on the map`:** the district is not on today's map in the `districts` table. Either that state's map is not loaded (load it with `ingest.state_legislative_districts`; see [State legislative districts](districts.md#state-legislative-districts)), or Open States writes the district as a name: add it to the state's `district_names` in state-officeholders.
 - **`<name>: an override seats them in <office> district '<A>', but Open States still lists them in <office> district '<B>', which has no override`:** state-officeholders moved the person to a new seat with an override, but the seat they left has none, so nothing says who holds it now. Add an override for that seat (the successor, or vacant) in state-officeholders; the next run loads it. Both offices wait until then. A line `<office> district '<A>': Open States now lists <name>; the override may no longer be needed`, or `Open States lists <name> from <day>, after the override's <day>; check whether the override is out of date` (such as the member elected to a seat an override holds vacant), is not a failure: Open States has caught up, so the override can be given an `until` or taken out.
 - **`... N holders for M seats (names)`:** Open States lists more people in that district, or statewide office, than it has seats, usually someone who resigned or lost beside their successor. Check the names against the state's official roster. Then either fix the person's role upstream in Open States (an `end_date`), or, if Open States lags, curate the seat in state-officeholders. If the seat count itself is wrong (a multi-seat district), fix `seats_by_district` in state-officeholders. Until then the state keeps its rows.
 - **`<office>: Open States lists N holders, down from M stored`:** Open States would leave the office with fewer than half its holders. Look at the state's folder in openstates/people: a broken or half-merged change upstream is the usual cause, and the next run loads it once fixed. If the drop is real, the next run after state-officeholders curates the office loads it.
@@ -450,7 +468,7 @@ The offices named after "kept the stored holders of" kept the holders they had; 
 
 ## Writing office copy on Render
 
-An office tile's "What this office does" and "How this reaches you" are written by Claude from the official pages the office cites, then reviewed like bill summaries (README, "Office copy"). Nothing is scheduled: each step is run by hand, and only `sample` and `submit` spend money, never more than `--budget`.
+An office tile's "What this office does" and "How this reaches you" are written by Claude from the official pages the office cites, then reviewed like bill summaries ([Office copy](officials.md#office-copy)). Nothing is scheduled: each step is run by hand, and only `sample` and `submit` spend money, never more than `--budget`.
 
 Only the summary cron jobs hold `ANTHROPIC_API_KEY` (the **anthropic-api** env group); the web service does not, so the key is never in the process that serves visitors. The steps run in an **ephemeral shell**, a temporary copy of the web service that the live site never sees, and the key is typed into that shell for that session only: it is not saved, not in the shell's history, and gone when the shell exits. (One-off jobs on `revise-summaries` were tried on 2026-12-05 and do not work here: the Render CLI's `render jobs create` refuses a cron job's `crn-` ID, and Render's API needs a key with `services.read_write`, which the backup's key is scoped not to have.)
 
