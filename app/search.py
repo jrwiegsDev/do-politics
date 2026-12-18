@@ -5,6 +5,11 @@ from ingest.bills import bill_for
 # The longest search the box accepts, in characters.
 MAX_LENGTH = 200
 
+# The most digits a bill number can have. The highest stored is H.R. 11466
+# (119th Congress, December 2026). A longer number can't be a bill, and would
+# not fit the database's integer column, so it is searched for as words.
+MAX_BILL_DIGITS = 5
+
 # The words of a search as a Postgres text-search query, for SQL that has the
 # words as %(words)s. websearch_to_tsquery reads them as a search box would
 # (a minus sign leaves a word out, quotes keep a phrase) and trims each word
@@ -48,8 +53,9 @@ def read_search(text: str) -> dict:
 
     A bill as Congress writes it, such as 'H.R. 2102', 'HR 2102' or 'hr2102',
     gives its type and number. A number alone, such as '2102', gives only the
-    number, so it matches a bill of any type. Anything else is words to look
-    for in bill titles and official summaries. Each part not asked for is
+    number, so it matches a bill of any type. Either number has at most
+    MAX_BILL_DIGITS digits. Anything else is words to look for in bill titles
+    and official summaries. Each part not asked for is
     None, and an empty search asks for nothing.
     """
     found = {"bill_type": None, "bill_number": None, "words": None}
@@ -57,11 +63,15 @@ def read_search(text: str) -> dict:
     if not text:
         return found
 
-    if text.isdigit():
-        return found | {"bill_number": int(text)}
+    # Only the digits 0 to 9: isdigit() alone also takes '²' and other
+    # digits int() can't read, or reads but nobody types for a bill.
+    if text.isascii() and text.isdigit():
+        if len(text) <= MAX_BILL_DIGITS:
+            return found | {"bill_number": int(text)}
+        return found | {"words": text}
 
     bill = bill_for(text)
-    if bill is not None:
+    if bill is not None and bill[1] < 10**MAX_BILL_DIGITS:
         bill_type, bill_number = bill
         return found | {"bill_type": bill_type, "bill_number": bill_number}
 

@@ -33,8 +33,9 @@ from helpers import (
 from app.assets import static_url
 from app.geocoder import GeocoderUnavailable
 from app.main import app, get_borrow, get_conn
-from app.pages import SITE_URL
+from app.pages import MAX_OFFSET, SITE_URL
 from app.ratelimit import LOOKUP_LIMIT
+from app.search import MAX_LENGTH
 from ingest.congress import bill_label, ordinal, today_in_washington
 
 CAPITOL = (-89.6548, 39.7984)
@@ -1978,6 +1979,22 @@ def test_bill_search_finds_a_bill_by_a_title_for_one_part_of_it(client, conn):
     assert "Also known as" not in rows
 
 
+def test_bill_search_ranks_a_bill_by_every_title_it_has(client, conn):
+    # Each of a bill's titles is scored, whether or not it matches, and the
+    # best score counts. Postgres scores a title by the words it shares with
+    # the search, even a word the search leaves out, so for "water -tax" the
+    # other title "Water Tax Act" lifts H.R. 2 above H.R. 1, though only their
+    # stored titles match.
+    add_members(conn)
+    add_bill(conn, 1, title="Water Act One")
+    add_bill(conn, 2, title="Water Act Two")
+    add_titles(conn, 2, [("Water Tax Act", "short")])
+
+    rows = search_rows(client, "water -tax")
+
+    assert rows.index("Water Act Two") < rows.index("Water Act One")
+
+
 def test_a_short_title_the_same_as_the_stored_one_is_not_repeated(client, conn):
     add_members(conn)
     add_bill(conn, 2102, title="Major Richard Star Act")
@@ -2190,6 +2207,61 @@ def test_bill_search_refuses_a_search_over_the_limit(client):
     response = client.get("/tiles/bills/search", params={"q": "x" * 201})
 
     assert response.status_code == 422
+
+
+# Searches a box should never choke on. The first four crashed with a 500
+# before 2026-12-18: numbers too long for a bill and digits that aren't
+# ASCII. The rest are characters Postgres's text search reads as operators.
+ODD_SEARCHES = [
+    "99999999999999",
+    "hr99999999999",
+    "²",
+    "١٢",
+    "it's",
+    "\\",
+    "'''",
+    "a:*",
+    "!&|",
+    "<->",
+    "(",
+    ")",
+    '"',
+    '""',
+    "-",
+    "--",
+    "x" * MAX_LENGTH,
+]
+SEARCH_ROUTES = ["/tiles/bills/search", f"/tiles/members/{PAT}/votes"]
+
+
+@pytest.mark.parametrize("path", SEARCH_ROUTES)
+@pytest.mark.parametrize("search", ODD_SEARCHES)
+def test_an_odd_search_is_answered_instead_of_failing(client, conn, path, search):
+    add_members(conn)
+    add_bill(conn, 1, title="Clean Water Act")
+
+    assert client.get(path, params={"q": search}).status_code == 200
+
+
+@pytest.mark.parametrize("path", SEARCH_ROUTES)
+@pytest.mark.parametrize("params", [{"q": "clean\x00water"}, {"topic": "Health\x00"}])
+def test_a_null_character_in_a_search_is_refused(client, conn, path, params):
+    # Postgres can't store or compare text holding a null character, so it is
+    # refused here instead of failing in the database.
+    add_members(conn)
+
+    assert client.get(path, params=params).status_code == 422
+
+
+@pytest.mark.parametrize("path", SEARCH_ROUTES)
+def test_an_offset_past_any_list_is_refused(client, conn, path):
+    add_members(conn)
+    params = {"q": "water"}
+
+    assert client.get(path, params=params | {"offset": MAX_OFFSET}).status_code == 200
+    assert (
+        client.get(path, params=params | {"offset": MAX_OFFSET + 1}).status_code == 422
+    )
 
 
 @pytest.mark.parametrize(

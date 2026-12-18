@@ -24,8 +24,9 @@ POOL_MAX_SIZE = 10
 
 # Postgres cancels any one query from the web app that runs longer than this,
 # so a slow query can't hold a connection, and a visitor, without end. The
-# slowest query measured in production, a Bill Search for "the", took about
-# 7.6 s (2026-12-17), so this leaves room above it.
+# slowest query measured in production, a Bill Search for "the" under a
+# reusable plan, took about 7.8 s (2026-12-17), so this leaves room above
+# it; with statements unprepared (below) the slowest search is under 1 s.
 STATEMENT_TIMEOUT_SECONDS = 10
 
 # How often the rate limiter forgets visitors with no lookup in the last
@@ -48,7 +49,17 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
         check=ConnectionPool.check_connection,
         # Sent to Postgres with every new connection: libpq's options
         # setting runs this SET for the whole session.
-        kwargs={"options": f"-c statement_timeout={STATEMENT_TIMEOUT_SECONDS}s"},
+        kwargs={
+            "options": f"-c statement_timeout={STATEMENT_TIMEOUT_SECONDS}s",
+            # Never prepare statements. psycopg prepares a query once it has
+            # run five times on a connection, and after five more runs
+            # Postgres can switch a prepared query to one plan for every
+            # value. Measured in production (2026-12-17), with that plan Bill
+            # Search took 1.3 s for "veterans" instead of 0.5 s, and 7.8 s
+            # for "the" instead of 0.02 s. Unprepared, each query is planned
+            # for its own values.
+            "prepare_threshold": None,
+        },
     )
     pool.open(wait=True)
     app.state.pool = pool
