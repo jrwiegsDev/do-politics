@@ -90,6 +90,9 @@ def add_request_ids(app: FastAPI) -> None:
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         token = request_id.set(id_for(request))
+        # Kept on the request too: a crash is answered after this function
+        # has returned, and app/errors.py reads the ID from here.
+        request.state.request_id = request_id.get()
         started = time.perf_counter()
         try:
             response = await call_next(request)

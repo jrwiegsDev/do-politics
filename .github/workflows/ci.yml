@@ -37,6 +37,17 @@ jobs:
         run: docker compose up -d --wait
       - name: Install dependencies
         run: uv sync --locked
+      # The test database loads Illinois's district maps from the Census.
+      # ingest/tiger.py reuses a zip already in data/tiger, so keeping those
+      # zips between runs means an outage at the Census can't fail CI, as long
+      # as some run used them in the last 7 days (GitHub drops a cache unused
+      # that long). The key changes when the files that name the maps change.
+      - name: Reuse the Census map files
+        uses: actions/cache@v6
+        with:
+          path: data/tiger/*.zip
+          key: tiger-${{ hashFiles('tests/conftest.py', 'ingest/congressional_districts.py', 'ingest/state_legislative_districts.py', 'ingest/tiger.py') }}
+          restore-keys: tiger-
       - name: Run tests
         run: uv run --env-file .env pytest -v --cov
 
@@ -51,6 +62,24 @@ jobs:
         run: docker compose up -d --wait
       - name: Install dependencies
         run: uv sync --locked
+      # The test database loads Illinois's district maps from the Census.
+      # ingest/tiger.py reuses a zip already in data/tiger, so keeping those
+      # zips between runs means an outage at the Census can't fail CI, as long
+      # as some run used them in the last 7 days (GitHub drops a cache unused
+      # that long). The key changes when the files that name the maps change.
+      - name: Reuse the Census map files
+        uses: actions/cache@v6
+        with:
+          path: data/tiger/*.zip
+          key: tiger-${{ hashFiles('tests/conftest.py', 'ingest/congressional_districts.py', 'ingest/state_legislative_districts.py', 'ingest/tiger.py') }}
+          restore-keys: tiger-
+      # Chromium's system libraries come from Ubuntu's own package sources.
+      # The runner image also lists Microsoft's, which answered 403 on
+      # 2026-12-13 and failed the install (#178). Nothing here uses it.
+      - name: Leave out the Microsoft package source
+        run: |
+          ls /etc/apt/sources.list.d/
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod*
       # --with-deps also installs the system libraries Chromium needs on Linux.
       - name: Install the browser
         run: uv run playwright install --with-deps chromium
