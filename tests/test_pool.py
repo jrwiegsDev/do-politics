@@ -169,3 +169,13 @@ def test_a_lookup_that_fails_still_saves_its_count(
     # conn is a separate connection, so it sees only what was committed.
     saved = conn.execute("SELECT outcome, lookups FROM lookup_counts").fetchall()
     assert saved == [(outcome, 1)]
+
+
+def test_pooled_connections_never_prepare_statements(database):
+    # psycopg prepares a query it has run five times on one connection, and
+    # after five more runs Postgres switches a prepared query to one plan for
+    # every value. Measured in production on 2026-12-17, that plan made a
+    # Bill Search for "the" take 7.8 s instead of 0.02 s. Unprepared, each
+    # query is planned for its own values.
+    with TestClient(app), app.state.pool.connection() as conn:
+        assert conn.prepare_threshold is None

@@ -44,6 +44,16 @@ from ingest.states import NAME_BY_FIPS
 # How many votes the member tile shows at a time.
 PAGE_SIZE = 20
 
+# The furthest a "More" request can page into a list. The longest list is
+# Bill Search with a topic alone, and every stored bill is 20,761 (December
+# 2026), so this leaves room for years; past it, the request is refused
+# instead of reaching the database with a number it can't hold.
+MAX_OFFSET = 100_000
+
+# A search or topic holding a null character is refused with 422: Postgres
+# can't store or compare text that holds one, so it would fail as a 500.
+NO_NULL = r"^[^\x00]*$"
+
 # Where visitors send questions about the privacy policy and terms of use. It
 # forwards to the maintainer's inbox. If it is ever emptied, the pages leave
 # out their Questions section rather than show a blank address.
@@ -477,9 +487,9 @@ def vote_rows(
     request: Request,
     conn: Conn,
     bioguide_id: BioguideId,
-    topic: Annotated[str, Query(max_length=100)] = "",
-    offset: Annotated[int, Query(ge=0)] = 0,
-    q: Annotated[str, Query(max_length=MAX_LENGTH)] = "",
+    topic: Annotated[str, Query(max_length=100, pattern=NO_NULL)] = "",
+    offset: Annotated[int, Query(ge=0, le=MAX_OFFSET)] = 0,
+    q: Annotated[str, Query(max_length=MAX_LENGTH, pattern=NO_NULL)] = "",
 ) -> HTMLResponse:
     """Return a page of a member's votes as list rows, for a topic and search if given.
 
@@ -495,9 +505,9 @@ def vote_rows(
 def bill_rows(
     request: Request,
     conn: Conn,
-    q: Annotated[str, Query(max_length=MAX_LENGTH)] = "",
-    topic: Annotated[str, Query(max_length=100)] = "",
-    offset: Annotated[int, Query(ge=0)] = 0,
+    q: Annotated[str, Query(max_length=MAX_LENGTH, pattern=NO_NULL)] = "",
+    topic: Annotated[str, Query(max_length=100, pattern=NO_NULL)] = "",
+    offset: Annotated[int, Query(ge=0, le=MAX_OFFSET)] = 0,
 ) -> HTMLResponse:
     """Return a page of the bills a search and topic find, as list rows.
 

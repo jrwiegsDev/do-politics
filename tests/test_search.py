@@ -46,3 +46,29 @@ def test_anything_else_is_words(text):
 
 def test_extra_spaces_in_words_are_closed_up():
     assert read_search("  clean   water  ") == NOTHING | {"words": "clean water"}
+
+
+@pytest.mark.parametrize("text", ["11466", "1"])
+def test_a_number_up_to_five_digits_is_a_bill_number(text):
+    # The highest stored bill number is H.R. 11466 (119th Congress, December 2026).
+    assert read_search(text) == NOTHING | {"bill_number": int(text)}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Too long to be a bill number, and too big for the database's integer.
+        "123456",
+        "99999999999999",
+        # Digits Python reads as numbers, but no one types for a bill.
+        "²",
+        "١٢",
+    ],
+)
+def test_digits_that_cant_be_a_bill_number_are_words(text):
+    assert read_search(text) == NOTHING | {"words": text}
+
+
+@pytest.mark.parametrize("text", ["hr123456", "H.R. 99999999999"])
+def test_a_bill_whose_number_is_too_long_is_words(text):
+    assert read_search(text) == NOTHING | {"words": text}

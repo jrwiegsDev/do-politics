@@ -5,7 +5,7 @@ from typing import Literal
 import psycopg
 from psycopg.rows import dict_row
 
-from app.search import SUMMARY_MATCH, TITLE_MATCH, WORDS_QUERY
+from app.search import WORDS_QUERY
 
 BillType = Literal["hr", "s", "hjres", "sjres", "hconres", "sconres", "hres", "sres"]
 
@@ -126,11 +126,39 @@ ORDER BY v.voted_at DESC, v.roll_number DESC;
 # at least its introduction, and the ones without are numbers the House
 # reserves for the Speaker and the Minority Leader ("Reserved for the
 # Speaker."), which Congress.gov lists until they are used.
+#
+# Words are found from the text indexes outward. title_hits reads the GIN
+# indexes on bills.title_search and bill_titles.title_search; matched adds
+# the bills whose official summaries match, from bill_summaries' GIN index.
+# Only those bills are then read and ranked. An earlier version tested every
+# bill's titles and summaries in turn, about 20,750 bills for each search,
+# which took about 0.5 s in production (2026-12-17). The rank scores every
+# title a bill has, matching or not, and keeps the best: Postgres scores a
+# title by the words it shares with the search, even a word the search
+# leaves out (-tax). The pool never prepares statements (app/deps.py), so each
+# search is planned with its own values, and a part whose value is NULL,
+# such as no words, drops out of the plan.
 SEARCH_BILLS_SQL = f"""
 WITH voted AS (
     SELECT DISTINCT congress, bill_type, bill_number
     FROM votes
     WHERE bill_type IS NOT NULL
+),
+title_hits AS (
+    SELECT id AS bill_id
+    FROM bills
+    WHERE title_search @@ {WORDS_QUERY}
+    UNION
+    SELECT bill_id
+    FROM bill_titles
+    WHERE title_search @@ {WORDS_QUERY}
+),
+matched AS (
+    SELECT bill_id FROM title_hits
+    UNION
+    SELECT bill_id
+    FROM bill_summaries
+    WHERE summary_search @@ {WORDS_QUERY}
 )
 SELECT b.congress, b.bill_type, b.bill_number, b.title, b.latest_action_on,
        {KNOWN_AS_SQL} AS known_as,
@@ -141,8 +169,9 @@ SELECT b.congress, b.bill_type, b.bill_number, b.title, b.latest_action_on,
              AND a.action_type = 'BecameLaw'
        ) AS became_law,
        vb.congress IS NOT NULL AS voted,
-       %(words)s::text IS NOT NULL AND NOT {TITLE_MATCH} AS summary_only
+       %(words)s::text IS NOT NULL AND th.bill_id IS NULL AS summary_only
 FROM bills b
+LEFT JOIN title_hits th ON th.bill_id = b.id
 LEFT JOIN voted vb
   ON vb.congress = b.congress
  AND vb.bill_type = b.bill_type
@@ -150,7 +179,7 @@ LEFT JOIN voted vb
 WHERE (%(policy_area)s::text IS NULL OR b.policy_area = %(policy_area)s)
   AND (%(bill_type)s::text IS NULL OR b.bill_type = %(bill_type)s)
   AND (%(bill_number)s::int IS NULL OR b.bill_number = %(bill_number)s)
-  AND (%(words)s::text IS NULL OR {TITLE_MATCH} OR {SUMMARY_MATCH})
+  AND (%(words)s::text IS NULL OR b.id IN (SELECT bill_id FROM matched))
   AND EXISTS (SELECT 1 FROM bill_actions a WHERE a.bill_id = b.id)
 ORDER BY became_law DESC,
          voted DESC,
