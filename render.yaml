@@ -178,16 +178,17 @@ projects:
                   property: connectionString
               - fromGroup: congress-api
 
-          # Every sitting member's photo checked again, monthly on the 1st,
-          # to pick up a changed photo; new members' photos load nightly with
-          # load-members-and-officials.
+          # Every sitting member's photo checked again, weekly on Mondays,
+          # to pick up a changed photo, or unitedstates/images' photo of a
+          # member who so far has only Congress.gov's; new members' photos
+          # load nightly with load-members-and-officials.
           - type: cron
             name: load-photos
             runtime: python
             plan: 0.5c-512mb
             region: ohio
             autoDeployTrigger: checksPass
-            schedule: "40 8 1 * *"
+            schedule: "40 8 * * 1"
             buildCommand: uv sync --frozen --no-dev
             startCommand: uv run --no-sync python -m ingest.photos
             envVars:
