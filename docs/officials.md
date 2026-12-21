@@ -108,7 +108,7 @@ The `member_photos` table (`migrations/versions/0008_member_photos.py`) holds on
 uv run --env-file .env python -m ingest.photos
 ```
 
-`--missing-only` looks only for sitting members with no photo stored yet. The nightly members job runs it, so a member sworn in today has a photo tomorrow instead of on the 1st of next month, and most nights it asks about nobody. A member no source has a photo of is asked about again each night until one does.
+`--missing-only` looks only for sitting members with no photo stored yet. The nightly members job runs it, so a member sworn in today has a photo tomorrow instead of at the next weekly check, and most nights it asks about nobody. A member no source has a photo of is asked about again each night until one does.
 
 [unitedstates/images](https://github.com/unitedstates/images) is asked first: its photos are public domain, 225 by 275 pixels, and named by Bioguide ID. When it has none, usually for a member who arrived in a special election, the member's record on the Congress.gov API supplies one, with a credit such as "Courtesy U.S. Senate Historical Office" that the member tile shows under the photo. A member neither source has gets a plain silhouette. Every download must start like a JPEG and be under 1 MB, and the table checks the size again.
 
