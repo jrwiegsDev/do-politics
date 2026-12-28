@@ -80,7 +80,9 @@ ORDER BY
 # A legislature seat state-officeholders shows is vacant (an override, where
 # Open States still lists someone who left), found like a legislator: one of
 # its codes is the point's district in its chamber. It has the same columns
-# as a holder, with nobody in them.
+# as a holder, with nobody in them. A seat with someone stored and serving is
+# not vacant: the Open States loader fills one when Open States lists someone
+# who took office after the vacancy began (apply_overrides).
 FIND_VACANT_SEATS_SQL = """
 SELECT office.category, office.title, office.ballot, NULL::uuid AS person_id,
        NULL::text AS name, NULL::text AS party, seat.seat_label,
@@ -98,6 +100,14 @@ WHERE office.state_fips = %(state_fips)s
           AS district (chamber, code)
       WHERE district.chamber = office.district_chamber
         AND district.code = ANY (seat.district_codes)
+  )
+  AND NOT EXISTS (
+      SELECT 1
+      FROM state_officials AS holder
+      WHERE holder.office_id = seat.office_id
+        AND holder.district_codes && seat.district_codes
+        AND holder.seat_label IS NOT DISTINCT FROM seat.seat_label
+        AND holder.terms @> %(on_date)s::date
   );
 """
 
