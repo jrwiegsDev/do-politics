@@ -433,7 +433,8 @@ def holder_rows(
     """Work out one state's rows, without touching the database.
 
     Returns the rows, how many current roles had no office here, notes on
-    overrides Open States may have moved past, and each problem as its
+    overrides Open States may have moved past and on seats it lists twice
+    that the later start settled, and each problem as its
     office's slug and a message. An office with a problem has no rows here:
     it keeps what it had, and the rest of the state still loads. A problem
     tied to no office raises ValueError listing every problem, so one run
@@ -510,6 +511,8 @@ def holder_rows(
         rows, overrides or [], offices, names, map_codes, state_fips
     )
     problems += override_problems
+    rows, settled = settle_by_latest_start(rows, offices, curated_today)
+    notes += settled
     problems += over_seats(rows, offices, curated_today)
     filled = {row["office_slug"] for row in rows}
     for office in offices:
@@ -660,48 +663,92 @@ def apply_overrides(
     return kept, problems, notes
 
 
+def rows_by_seat(
+    rows: list[dict], offices: list[Office], curated_today: frozenset[UUID]
+) -> list[tuple[str, str, int, list[dict]]]:
+    """Group the rows by legislative district, or by statewide office.
+
+    Each group is its office's slug, the words that name it in a message, how
+    many seats it has, and its rows. A legislature office's seats are counted
+    per district, by the name Open States writes (seats_by_district, else the
+    office's seats); a statewide office's in all. A person in a curated
+    office today is left out: that office ends their Open States role.
+    """
+    by_slug = {office.slug: office for office in offices}
+    groups: dict[tuple[str, str | None], list[dict]] = defaultdict(list)
+    for row in rows:
+        if row["person_id"] in curated_today:
+            continue
+        office = by_slug[row["office_slug"]]
+        district = row["district_name"] if office.category == "legislature" else None
+        groups[(office.slug, district)].append(row)
+
+    seats = []
+    for (slug, district), group in sorted(
+        groups.items(), key=lambda item: (item[0][0], item[0][1] or "")
+    ):
+        office = by_slug[slug]
+        if district is None:
+            seats.append((slug, slug, office.seats, group))
+        else:
+            count = office.seats_by_district.get(district, office.seats)
+            seats.append((slug, f"{slug} district '{district}'", count, group))
+    return seats
+
+
+def settle_by_latest_start(
+    rows: list[dict], offices: list[Office], curated_today: frozenset[UUID]
+) -> tuple[list[dict], list[str]]:
+    """Where a one-person seat is listed twice, keep whoever started last.
+
+    Open States often adds a new member before it ends the old one's role,
+    most of all in January, and one such district would hold back its whole
+    chamber (over_seats). A tie or an unknown start settles nothing, and
+    neither does a district with several seats: the newest replaced one of
+    the others, and nothing says which.
+
+    Returns the rows and a note for each seat settled, so a person can check.
+    """
+    dropped: set[int] = set()
+    notes: list[str] = []
+    for _, where, seats, group in rows_by_seat(rows, offices, curated_today):
+        starts = [row["took_office_on"] for row in group]
+        if seats != 1 or len(group) < 2 or None in starts:
+            continue
+        latest = max(starts)
+        if starts.count(latest) > 1:
+            continue
+        [newest] = [row for row in group if row["took_office_on"] == latest]
+        others = [row for row in group if row is not newest]
+        dropped |= {id(row) for row in others}
+        notes.append(
+            f"{where}: Open States lists {len(group)} people for one seat; showing"
+            f" {newest['name']}, who started last ({latest}), not"
+            f" {', '.join(sorted(row['name'] for row in others))}; check who holds it"
+        )
+    return [row for row in rows if id(row) not in dropped], notes
+
+
 def over_seats(
     rows: list[dict], offices: list[Office], curated_today: frozenset[UUID]
 ) -> list[tuple[str, str]]:
     """Name each district, or statewide office, with more holders than seats.
 
     More holders than seats means Open States still lists someone who left,
-    beside their successor. A legislature office's seats are counted per
-    district, by the name Open States writes (seats_by_district, else the
-    office's seats); a statewide office's in all. A person in a curated
-    office today is not counted: that office ends their Open States role.
+    beside their successor, and their dates don't say which is which
+    (settle_by_latest_start).
     """
-    by_slug = {office.slug: office for office in offices}
-    holders: dict[tuple[str, str | None], list[str]] = defaultdict(list)
-    for row in rows:
-        if row["person_id"] in curated_today:
-            continue
-        office = by_slug[row["office_slug"]]
-        district = row["district_name"] if office.category == "legislature" else None
-        holders[(office.slug, district)].append(row["name"])
-
-    problems = []
-    for (slug, district), names in sorted(
-        holders.items(), key=lambda item: (item[0][0], item[0][1] or "")
-    ):
-        office = by_slug[slug]
-        seats = (
-            office.seats_by_district.get(district, office.seats)
-            if district is not None
-            else office.seats
+    return [
+        (
+            slug,
+            (
+                f"{where}: {len(group)} holders for {seats} seats"
+                f" ({', '.join(sorted(row['name'] for row in group))})"
+            ),
         )
-        if len(names) > seats:
-            where = f"{slug} district '{district}'" if district is not None else slug
-            problems.append(
-                (
-                    slug,
-                    (
-                        f"{where}: {len(names)} holders for {seats} seats"
-                        f" ({', '.join(sorted(names))})"
-                    ),
-                )
-            )
-    return problems
+        for slug, where, seats, group in rows_by_seat(rows, offices, curated_today)
+        if len(group) > seats
+    ]
 
 
 def sharp_drops(

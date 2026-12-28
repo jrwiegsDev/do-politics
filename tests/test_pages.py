@@ -487,6 +487,32 @@ def test_officials_tile_says_a_state_office_is_being_updated(client, conn, monke
     assert UPDATING in courts
 
 
+def test_officials_tile_says_a_legislature_seat_is_being_updated(
+    client, conn, monkeypatch
+):
+    # Nobody is listed in either chamber: the section still shows, and it
+    # doesn't claim a new term has begun, since the seat could be vacant.
+    add(conn, seated(SENATOR_A), seated(SENATOR_B), seated(REP_13))
+    add_state_office(conn, "state-senate", "State Senator", "legislature", "upper")
+    add_state_office(
+        conn, "state-house", "State Representative", "legislature", "lower"
+    )
+    geocode_to(monkeypatch, CAPITOL)
+
+    response = client.post("/tiles/officials", data=ADDRESS)
+
+    assert response.status_code == 200
+    legislature = html.unescape(response.text).split("Your state legislature", 1)[1]
+    assert re.findall(
+        r'<div class="updating-role">([^<]+)</div>\s*<div class="vacant">([^<]+)</div>',
+        legislature,
+    ) == [
+        ("State Senator", "We're updating this seat."),
+        ("State Representative", "We're updating this seat."),
+    ]
+    assert UPDATING not in legislature
+
+
 def test_officials_tile_says_when_a_state_seat_is_vacant(client, conn, monkeypatch):
     # state-officeholders shows the Capitol's senate seat vacant where Open
     # States still lists someone who left.

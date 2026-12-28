@@ -116,8 +116,8 @@ WHERE office.state_fips = %(state_fips)s
 # not loaded yet. It is shown as being updated, not left out (Joe, 2026-12-17).
 # An office nobody has held yet has no ended term, so it stays out. A body
 # elected by district is looked at only for the point's own district. A
-# legislature's seats are not covered: its loader drops a legislator whose
-# term has ended, so no row is left to tell the seat from a vacant one.
+# legislature's seats are found by FIND_UNLISTED_SEATS_SQL instead: its loader
+# drops a legislator whose term has ended, so no ended term is left to find.
 FIND_UPDATING_OFFICES_SQL = """
 WITH reaching AS (
     SELECT office.id, holder.terms
@@ -147,6 +147,46 @@ JOIN reaching ON reaching.id = office.id
 GROUP BY office.id
 HAVING bool_or(upper(reaching.terms) <= %(on_date)s::date)
    AND NOT bool_or(reaching.terms @> %(on_date)s::date);
+"""
+
+# A legislature seat in the point's districts with nobody listed, and nothing
+# from state-officeholders saying it is vacant. Open States may not list the
+# new member yet, or the seat may be vacant and we don't know: the page says
+# only that we are updating it. One row for each empty seat. Where a chamber's
+# districts differ in seats (seats_by_district, kept by the name Open States
+# writes, not by map code), a district counts as one seat, so it is found only
+# when nobody at all is listed there.
+FIND_UNLISTED_SEATS_SQL = """
+SELECT office.category, office.title, office.ballot, NULL::uuid AS person_id,
+       NULL::text AS name, NULL::text AS party, NULL::text AS seat_label,
+       office.id AS office_id, office.slug, office.district_chamber,
+       NULL::text AS photo_path, false AS photo_whole, false AS vacant,
+       true AS updating
+FROM state_offices AS office
+JOIN unnest(%(chambers)s::text[], %(codes)s::text[]) AS district (chamber, code)
+  ON district.chamber = office.district_chamber
+CROSS JOIN LATERAL (
+    SELECT (
+        SELECT count(*)
+        FROM state_officials AS holder
+        WHERE holder.office_id = office.id
+          AND district.code = ANY (holder.district_codes)
+          AND holder.terms @> %(on_date)s::date
+    ) + (
+        SELECT count(*)
+        FROM state_openstates_overrides AS seat
+        WHERE seat.office_id = office.id
+          AND seat.kind = 'vacant'
+          AND district.code = ANY (seat.district_codes)
+          AND seat.applies @> %(on_date)s::date
+    ) AS seats
+) AS known
+CROSS JOIN LATERAL generate_series(
+    known.seats + 1,
+    CASE WHEN office.seats_by_district = '{}' THEN office.seats ELSE 1 END
+)
+WHERE office.state_fips = %(state_fips)s
+  AND office.category = 'legislature';
 """
 
 # One holder serving today, with their office's facts. A person can hold
@@ -278,7 +318,8 @@ def find_state_officials(
     "legislature" and "statewide" lists, each holder a dict of category,
     title, ballot, person_id, name, party, seat_label, vacant (a legislature
     seat shown as vacant has no person, name or party) and updating (a
-    statewide office whose term has ended, with nobody in it yet), and
+    statewide office whose term has ended, with nobody in it yet, or a
+    legislature seat with nobody listed), and
     "courts_and_commissions": each commission, court or board, as a dict of
     its name, category, holders and district, commissions first and boards
     last. district is the name of the point's district on the body's map,
@@ -301,10 +342,11 @@ def find_state_officials(
         rows = cur.execute(FIND_STATE_OFFICIALS_SQL, params).fetchall()
         vacant = cur.execute(FIND_VACANT_SEATS_SQL, params).fetchall()
         updating = cur.execute(FIND_UPDATING_OFFICES_SQL, params).fetchall()
+        unlisted = cur.execute(FIND_UNLISTED_SEATS_SQL, params).fetchall()
 
-    # sorted() keeps the query's order within an office, so a vacant seat
-    # goes after the holders of its chamber.
-    rows = sorted(rows + vacant + updating, key=office_order)
+    # sorted() keeps the query's order within an office, so a vacant seat, or
+    # one with nobody listed, goes after the holders of its chamber.
+    rows = sorted(rows + vacant + updating + unlisted, key=office_order)
 
     # A point is in one district per court or commission map.
     district_names = {district["chamber"]: district["name"] for district in districts}

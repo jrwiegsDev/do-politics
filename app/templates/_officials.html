@@ -18,12 +18,13 @@
 {%- endmacro %}
 
 {# A seat whose term has ended, before its new holder is loaded. It is not
-   vacant, so it never says so. #}
-{% macro updating_seat(role) -%}
+   vacant, so it never says so. A legislature seat with nobody listed gives its
+   own message, since we don't know that a new term is why. #}
+{% macro updating_seat(role, message="A new term has begun; we're updating this seat.") -%}
 <li class="official">
   <div>
     <div class="updating-role">{{ role }}</div>
-    <div class="vacant">A new term has begun; we're updating this seat.</div>
+    <div class="vacant">{{ message }}</div>
   </div>
 </li>
 {%- endmacro %}
@@ -93,6 +94,8 @@
           <div class="official-role">{{ holder.title }}{% if holder.seat_label %}, {{ holder.seat_label }}{% endif %}</div>
         </div>
       </li>
+      {% elif holder.updating %}
+      {{ updating_seat(holder.title, "We're updating this seat.") }}
       {% else %}
       {{ state_official(holder) }}
       {% endif %}
