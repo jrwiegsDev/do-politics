@@ -134,6 +134,17 @@ def test_privacy_policy_says_where_the_address_goes_and_what_is_kept(client):
     assert "A lookup that fails records no state at all." in page
 
 
+def test_terms_of_use_name_where_the_people_come_from(client):
+    page = client.get("/terms").text
+
+    for project in (
+        "unitedstates/congress-legislators",
+        "openstates/people",
+        "jrwiegsDev/state-officeholders",
+    ):
+        assert f'href="https://github.com/{project}"' in page, project
+
+
 def test_terms_of_use_say_to_check_official_sources(client):
     page = " ".join(client.get("/terms").text.split())
 
