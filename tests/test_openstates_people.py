@@ -808,11 +808,17 @@ def holder_override(
     )
 
 
-def vacant_override(office="state-house", district="7", since="2026-12-01") -> str:
+def vacant_override(
+    office="state-house", district="7", since="2026-12-01", until=None
+) -> str:
     """One vacant override, as state-officeholders writes it."""
-    return (
+    text = (
         f"  - office: {office}\n    district: '{district}'\n    kind: vacant\n"
         f"    since: {since}\n"
+    )
+    if until is not None:
+        text += f"    until: {until}\n"
+    return text + (
         "    sources:\n      - url: https://example.gov/roster\n"
         f"        quote: 'District {district}: Vacant'\n        read_on: 2026-12-02\n"
     )
@@ -1063,28 +1069,6 @@ def test_a_small_office_losing_most_of_its_members_is_not_held_back(
 # from a day on or after the override began.
 
 
-def test_a_vacant_seat_open_states_has_since_filled_is_named(committing_conn, capsys):
-    with_overrides(committing_conn, vacant_override(since="2026-12-01"))
-    new_member = person(NEW_REP_ID, "Nia Newrep", "lower", "7", start="2026-12-02")
-    riley_left = person(REP_ID, "Riley Rep", "lower", "7", end="2026-12-01")
-
-    failed = openstates_people.load(
-        committing_conn,
-        ALL | people(rep=riley_left, nia=new_member, neighbor=NEIGHBOR),
-        SHA,
-        TODAY,
-    )
-
-    assert failed == []
-    assert (
-        "IL: state-house district '7': Open States lists Nia Newrep from"
-        " 2026-12-02, after the override's 2026-12-01; check whether the"
-        " override is out of date"
-    ) in capsys.readouterr().out
-    house = [row[2] for row in holders(committing_conn) if row[0] == "state-house"]
-    assert house == ["Noel Neighbor"]
-
-
 def test_a_holder_override_with_someone_newer_listed_is_named(committing_conn, capsys):
     with_overrides(committing_conn, holder_override(since="2026-12-01"))
     someone_else = person(
@@ -1098,6 +1082,73 @@ def test_a_holder_override_with_someone_newer_listed_is_named(committing_conn, c
     )
 
     assert "Open States lists Ola Other from 2026-12-02" in capsys.readouterr().out
+
+
+# A vacant override with no last day ends by itself once Open States lists
+# someone who took office after the seat became vacant.
+
+OLA_ID = "7c6b5a49-3827-4161-8f9e-0d1c2b3a4958"
+
+
+def house_after(conn, override: str, start: str, day: date = TODAY) -> list[str]:
+    """Load a vacant House district 7 where Open States still lists Riley,
+    who left, and now Ola, from start. Returns who the House has then."""
+    with_overrides(conn, override)
+    ola = person(OLA_ID, "Ola Other", "lower", "7", start=start)
+    files = ALL | people(neighbor=NEIGHBOR, ola=ola)
+    assert openstates_people.load(conn, files, SHA, day) == []
+    return [row[2] for row in holders(conn) if row[0] == "state-house"]
+
+
+def test_a_vacant_override_ends_when_open_states_lists_someone_newer(
+    committing_conn, capsys
+):
+    house = house_after(committing_conn, vacant_override(), start="2026-12-02")
+
+    # Ola is shown, and Riley, who left, does not come back with them.
+    assert sorted(house) == ["Noel Neighbor", "Ola Other"]
+    assert (
+        "IL: state-house district '7': Open States lists Ola Other from 2026-12-02,"
+        " after the override's 2026-12-01; the seat now shows them; check whether"
+        " the override is out of date"
+    ) in capsys.readouterr().out
+
+
+def test_a_vacant_override_holds_against_a_start_on_its_own_first_day(
+    committing_conn, capsys
+):
+    # California's Assembly district 32 in December 2026: Open States listed
+    # someone from the day the vacancy began, and the roster still said vacant.
+    house = house_after(committing_conn, vacant_override(), start="2026-12-01")
+
+    assert house == ["Noel Neighbor"]
+    assert "out of date" not in capsys.readouterr().out
+
+
+def test_a_vacant_override_with_a_last_day_never_ends_early(committing_conn, capsys):
+    override = vacant_override(until="2027-01-12")
+
+    house = house_after(committing_conn, override, start="2026-12-02")
+
+    assert house == ["Noel Neighbor"]
+    out = capsys.readouterr().out
+    assert "Open States lists Ola Other from 2026-12-02" in out
+    assert "the seat now shows them" not in out
+
+
+def test_a_vacant_seat_is_not_refilled_by_someone_an_override_seats_elsewhere(
+    committing_conn, capsys
+):
+    # Ola moved to the Senate; Open States still lists Ola in the House seat
+    # they left, with a start after that seat's vacancy began.
+    override = vacant_override() + holder_override(
+        office="state-senate", district="13", person_id=OLA_ID, name="Ola Other"
+    )
+
+    house = house_after(committing_conn, override, start="2026-12-02")
+
+    assert house == ["Noel Neighbor"]
+    assert "the seat now shows them" not in capsys.readouterr().out
 
 
 def test_an_override_for_a_seat_open_states_still_lags_on_is_not_named(

@@ -538,13 +538,16 @@ def apply_overrides(
 
     Each override replaces every Open States role in its seat (office and
     district as Open States writes it): a vacant seat is left empty, and a
-    holder seat gets the person named. A person an override seats who still
-    holds an Open States role in a seat with no override is a problem, not
-    quietly dropped: the seat they left needs its own override, or it would
-    show nobody without anyone having checked it.
+    holder seat gets the person named. A vacant override with no last day
+    ends by itself when Open States lists someone who took office after its
+    first day; a holder override never does. A person an override seats who
+    still holds an Open States role in a seat with no override is a problem,
+    not quietly dropped: the seat they left needs its own override, or it
+    would show nobody without anyone having checked it.
 
     Returns the rows, the problems, and a note for each seat where Open
-    States now lists the override's own person, so the override can end.
+    States now lists the override's own person or someone newer, so the
+    override can end.
     """
     by_id = {office.id: office for office in offices}
     seats = {
@@ -575,11 +578,23 @@ def apply_overrides(
             row["took_office_on"] is not None and row["took_office_on"] > override.since
         ):
             # Someone Open States added after the override was written, such
-            # as the member elected to a seat the override holds vacant.
+            # as the member elected to a seat the override holds vacant. A
+            # vacancy with no last day ends here, so the seat shows them the
+            # same night. One with a last day was given it on purpose, and a
+            # person another override seats has left this seat.
+            shown = ""
+            if (
+                override.kind == "vacant"
+                and override.until is None
+                and row["person_id"] not in seated
+            ):
+                kept.append(row)
+                shown = " the seat now shows them;"
             notes.append(
                 f"{where}: Open States lists {row['name']} from"
                 f" {row['took_office_on']}, after the override's"
-                f" {override.since}; check whether the override is out of date"
+                f" {override.since};{shown} check whether the override is out of"
+                " date"
             )
 
     for row in kept:

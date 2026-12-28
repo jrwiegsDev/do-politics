@@ -723,6 +723,36 @@ def test_a_vacant_seat_in_another_district_is_left_out(conn):
     assert found["legislature"] == []
 
 
+def test_a_vacant_seat_with_someone_serving_shows_only_them(conn):
+    # The Open States loader fills a vacant seat when someone newer is listed,
+    # while the override is still stored: the seat must not show both.
+    senate = legislature_office(conn, "upper")
+    add_vacant_seat(conn, senate, ["048"])
+    add_state_official(conn, senate, "Frankie Senator", district_codes=["048"])
+
+    found = find_state_officials(conn, "17", CAPITOL_DISTRICTS, date(2026, 12, 7))
+
+    assert found is not None
+    assert [(row["name"], row["vacant"]) for row in found["legislature"]] == [
+        ("Frankie Senator", False)
+    ]
+
+
+def test_a_vacant_seat_shows_beside_the_districts_other_seat(conn):
+    house = legislature_office(conn, "lower")
+    add_vacant_seat(conn, house, ["096"], seat_label="Seat A")
+    add_state_official(
+        conn, house, "Lee Rep", district_codes=["096"], seat_label="Seat B"
+    )
+
+    found = find_state_officials(conn, "17", CAPITOL_DISTRICTS, date(2026, 12, 7))
+
+    assert found is not None
+    assert sorted(
+        (row["seat_label"], row["name"], row["vacant"]) for row in found["legislature"]
+    ) == [("Seat A", None, True), ("Seat B", "Lee Rep", False)]
+
+
 def test_a_vacant_seat_shows_only_on_the_days_it_applies(conn):
     senate = legislature_office(conn, "upper")
     add_vacant_seat(conn, senate, ["048"], applies="[2026-12-07,2027-01-13)")
