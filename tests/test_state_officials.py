@@ -94,7 +94,7 @@ def test_a_code_is_matched_only_in_its_own_chamber(conn):
 
     found = loaded_officials(conn)
 
-    assert found["legislature"] == []
+    assert "Jo Rep" not in names(found["legislature"])
 
 
 def test_the_state_senate_comes_before_the_state_house(conn):
@@ -667,6 +667,94 @@ def test_another_persons_contact_is_never_used(conn):
     assert found["contact_sources"] == []
 
 
+# Seats with nobody listed: the page says they are being updated
+
+
+def seat_rows(conn, day=date(2027, 1, 5), districts=CAPITOL_DISTRICTS) -> list[tuple]:
+    """The legislature's rows for the Capitol on the day: title, name, updating."""
+    found = find_state_officials(conn, "17", districts, day)
+    assert found is not None
+    return [
+        (row["title"], row["name"], row["updating"]) for row in found["legislature"]
+    ]
+
+
+def test_a_legislature_seat_with_nobody_listed_is_being_updated(conn):
+    senate = legislature_office(conn, "upper")
+    house = legislature_office(conn, "lower")
+    ended = [(date(2023, 1, 11), date(2027, 1, 5))]
+    add_state_official(
+        conn, senate, "Frankie Senator", district_codes=["048"], terms=ended
+    )
+    add_state_official(conn, house, "Gale Rep", district_codes=["096"])
+
+    assert seat_rows(conn, date(2027, 1, 4)) == [
+        ("State Senator", "Frankie Senator", False),
+        ("State Representative", "Gale Rep", False),
+    ]
+    assert seat_rows(conn, date(2027, 1, 5)) == [
+        ("State Senator", None, True),
+        ("State Representative", "Gale Rep", False),
+    ]
+
+
+def test_a_seat_being_updated_has_the_same_fields_as_a_holder(conn):
+    legislature_office(conn, "upper")
+
+    [row] = loaded_officials(conn)["legislature"]
+
+    assert row == {
+        "category": "legislature",
+        "title": "State Senator",
+        "ballot": "party-nominated",
+        "person_id": None,
+        "name": None,
+        "party": None,
+        "seat_label": None,
+        "photo_path": None,
+        "photo_whole": False,
+        "vacant": False,
+        "updating": True,
+    }
+
+
+def test_each_empty_seat_of_a_two_seat_district_is_being_updated(conn):
+    # Arizona, Idaho, New Jersey, Washington and West Virginia's Senate.
+    house = legislature_office(conn, "lower")
+    conn.execute("UPDATE state_offices SET seats = 2 WHERE id = %s", [house])
+    empty = ("State Representative", None, True)
+
+    assert seat_rows(conn) == [empty, empty]
+    add_state_official(conn, house, "Gale Rep", district_codes=["096"])
+    assert seat_rows(conn) == [("State Representative", "Gale Rep", False), empty]
+    add_state_official(conn, house, "Kai Rep", district_codes=["096"])
+    assert empty not in seat_rows(conn)
+
+
+def test_a_chamber_with_uneven_districts_is_updated_only_when_nobody_is_listed(conn):
+    # Its seat counts are kept by the name Open States writes, not by map
+    # code, so one of several seats being empty can't be told here.
+    house = legislature_office(conn, "lower")
+    conn.execute(
+        """UPDATE state_offices SET seats = 2, seats_by_district = '{"96": 3}'
+           WHERE id = %s""",
+        [house],
+    )
+
+    assert seat_rows(conn) == [("State Representative", None, True)]
+    add_state_official(conn, house, "Gale Rep", district_codes=["096"])
+    assert seat_rows(conn) == [("State Representative", "Gale Rep", False)]
+
+
+def test_a_vacant_seat_is_not_also_being_updated(conn):
+    senate = legislature_office(conn, "upper")
+    add_vacant_seat(conn, senate, ["048"])
+
+    [row] = loaded_officials(conn)["legislature"]
+
+    assert (row["vacant"], row["updating"]) == (True, False)
+
+
 # Vacant seats: state-officeholders shows a seat vacant where Open States lags
 
 
@@ -720,7 +808,7 @@ def test_a_vacant_seat_in_another_district_is_left_out(conn):
     found = find_state_officials(conn, "17", CAPITOL_DISTRICTS, date(2026, 12, 7))
 
     assert found is not None
-    assert found["legislature"] == []
+    assert [row["vacant"] for row in found["legislature"]] == [False]
 
 
 def test_a_vacant_seat_with_someone_serving_shows_only_them(conn):
@@ -762,10 +850,10 @@ def test_a_vacant_seat_shows_only_on_the_days_it_applies(conn):
         assert found is not None
         return [row["vacant"] for row in found["legislature"]]
 
-    assert vacant_on(date(2026, 12, 6)) == []
+    assert vacant_on(date(2026, 12, 6)) == [False]
     assert vacant_on(date(2026, 12, 7)) == [True]
     assert vacant_on(date(2027, 1, 12)) == [True]
-    assert vacant_on(date(2027, 1, 13)) == []
+    assert vacant_on(date(2027, 1, 13)) == [False]
 
 
 # Boards (DP-14)

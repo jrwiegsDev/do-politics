@@ -717,6 +717,68 @@ def test_a_district_with_more_holders_than_seats_fails_the_state(illinois_office
     assert holders(illinois_offices) == before != kept
 
 
+def test_the_later_start_wins_a_one_person_seat_listed_twice(illinois_offices, capsys):
+    # January: Open States adds the new member and leaves the old one open.
+    second = person(SECOND_REP_ID, "Robin Rep", "lower", "7", start="2026-12-01")
+
+    failed = openstates_people.load(
+        illinois_offices, ALL | people(second=second), SHA, TODAY
+    )
+
+    assert failed == []
+    house = [row[2] for row in holders(illinois_offices) if row[0] == "state-house"]
+    assert house == ["Robin Rep"]
+    assert (
+        "IL: state-house district '7': Open States lists 2 people for one seat;"
+        " showing Robin Rep, who started last (2026-12-01), not Riley Rep; check"
+        " who holds it"
+    ) in capsys.readouterr().out
+
+
+def test_the_later_start_wins_a_statewide_office_listed_twice(illinois_offices):
+    second = person(
+        SECOND_GOVERNOR_ID, "Harper Governor", "governor", start="2026-12-01"
+    )
+    files = ALL | {"il/executive/second-governor.yml": second}
+
+    failed = openstates_people.load(illinois_offices, files, SHA, TODAY)
+
+    assert failed == []
+    governors = [row[2] for row in holders(illinois_offices) if row[0] == "governor"]
+    assert governors == ["Harper Governor"]
+
+
+def test_an_unknown_start_settles_nothing(illinois_offices):
+    # Nobody can say who came later, so the chamber keeps what it had.
+    second = person(SECOND_REP_ID, "Robin Rep", "lower", "7", start=None)
+
+    failed = openstates_people.load(
+        illinois_offices, ALL | people(second=second), SHA, TODAY
+    )
+
+    assert failed == ["IL"]
+    assert "2 holders for 1 seats" in last_run(illinois_offices)["error"]
+
+
+def test_a_later_start_settles_nothing_in_a_district_with_two_seats(committing_conn):
+    # Three people for two seats: the newest replaced one of the other two,
+    # and nothing says which.
+    two_seats = ILLINOIS.replace(
+        "    districts: lower\n",
+        "    districts: lower\n    seats_by_district:\n      '7': 2\n",
+    )
+    curated_offices.load(committing_conn, {"il.yaml": two_seats.encode()}, CURATED_SHA)
+    second = person(SECOND_REP_ID, "Robin Rep", "lower", "7")
+    third = person(NEW_REP_ID, "Nia Newrep", "lower", "7", start="2026-12-01")
+
+    failed = openstates_people.load(
+        committing_conn, ALL | people(second=second, third=third), SHA, TODAY
+    )
+
+    assert failed == ["IL"]
+    assert "3 holders for 2 seats" in last_run(committing_conn)["error"]
+
+
 def test_a_district_with_more_seats_holds_that_many(committing_conn):
     two_seats = ILLINOIS.replace(
         "    districts: lower\n",
@@ -735,7 +797,10 @@ def test_a_district_with_more_seats_holds_that_many(committing_conn):
 def test_a_statewide_office_with_more_holders_than_seats_fails_the_state(
     illinois_offices,
 ):
-    second = person(SECOND_GOVERNOR_ID, "Harper Governor", "governor")
+    # Both started the same day, so the dates can't say who left.
+    second = person(
+        SECOND_GOVERNOR_ID, "Harper Governor", "governor", start="2019-01-14"
+    )
     files = ALL | {"il/executive/second-governor.yml": second}
 
     failed = openstates_people.load(illinois_offices, files, SHA, TODAY)
