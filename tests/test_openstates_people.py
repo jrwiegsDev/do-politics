@@ -341,13 +341,99 @@ def test_contacts_prefer_the_capitol_office_and_keep_only_web_links():
         ],
     )
 
-    assert openstates_people.contacts(sam) == {
+    assert openstates_people.contacts(sam, "upper") == {
         "phone": "555-0100",
         "office_address": None,
         "email": "sam@example.gov",
         "website": "https://sam.example.gov",
         "contact_form": None,
     }
+
+
+SENATE_PAGE = "https://www.leg.state.nv.us/App/Legislator/A/Senate/Current/6"
+ASSEMBLY_PAGE = "https://www.leg.state.nv.us/App/Legislator/A/Assembly/Current/37"
+
+
+def with_links(*links):
+    """A person whose Open States file has these (url, note) links."""
+    return Person(
+        id=f"ocd-person/{SENATOR_ID}",
+        name="Sam",
+        links=[Link(url=url, note=note) for url, note in links],
+    )
+
+
+def test_a_page_for_a_past_seat_gives_way_to_the_current_seats_homepage():
+    # Open States keeps the pages of past seats, often listed first.
+    sam = with_links((ASSEMBLY_PAGE, "homepage"), (SENATE_PAGE, "homepage"))
+
+    assert openstates_people.website(sam, "upper") == SENATE_PAGE
+    assert openstates_people.website(sam, "lower") == ASSEMBLY_PAGE
+
+
+def test_an_unlabeled_official_page_for_the_current_seat_is_used():
+    # Often only the past seat's page is labeled a homepage.
+    sam = with_links((ASSEMBLY_PAGE, "homepage"), (SENATE_PAGE, None))
+
+    assert openstates_people.website(sam, "upper") == SENATE_PAGE
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://alsenaterepublicans.org/representatives/005-sam/",
+        "https://samforsenate.us/",
+        "https://senate.gov.example.com/sam",
+    ],
+)
+def test_a_party_or_campaign_page_never_stands_in_for_the_official_one(url):
+    sam = with_links((ASSEMBLY_PAGE, "homepage"), (url, None))
+
+    assert openstates_people.website(sam, "upper") is None
+
+
+def test_an_unlabeled_page_is_not_used_without_a_past_seats_homepage():
+    assert openstates_people.website(with_links((SENATE_PAGE, None)), "upper") is None
+
+
+def test_the_word_statehouse_does_not_name_the_house():
+    # South Carolina's legislature, both chambers, is at scstatehouse.gov.
+    page = "https://scstatehouse.gov/member.php?code=1185227131"
+
+    assert openstates_people.website(with_links((page, "homepage")), "upper") == page
+
+
+def test_maines_district_pages_are_its_senators():
+    # legislature.maine.gov/District17 is Senate District 17, and doesn't say so.
+    senate = "https://legislature.maine.gov/District17"
+    house = "https://legislature.maine.gov/house/house/MemberProfiles/Details/158"
+
+    assert (
+        openstates_people.website(
+            with_links((senate, None), (house, "homepage")), "upper"
+        )
+        == senate
+    )
+    assert openstates_people.website(with_links((senate, "homepage")), "lower") is None
+
+
+def test_illinois_uses_its_current_pages_over_the_old_ones():
+    # Open States labels the site's old .asp pages, which no longer open (#175).
+    old = "https://ilga.gov/senate/Senator.asp?GA=103&MemberID=3213"
+    senate = "https://www.ilga.gov/Senate/Members/Details/3408"
+    house = "https://www.ilga.gov/House/Members/Details/3394"
+
+    sam = with_links((old, "homepage"), (house, None), (senate, None))
+    assert openstates_people.website(sam, "upper") == senate
+    assert openstates_people.website(sam, "lower") == house
+    # Some Illinois records label no homepage at all.
+    assert openstates_people.website(with_links((senate, None)), "upper") == senate
+
+
+def test_a_statewide_official_is_not_linked_to_a_past_legislative_page():
+    governor = with_links((ASSEMBLY_PAGE, "homepage"), (SENATE_PAGE, None))
+
+    assert openstates_people.website(governor, None) is None
 
 
 # Loading

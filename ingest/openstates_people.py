@@ -92,6 +92,26 @@ STATE_PARTY_NAMES = {
 # Only links a browser treats as web pages; anything else (javascript:) is
 # dropped, since these are shown as links on the site.
 WEB_LINK = re.compile(r"^https?://\S+$")
+# How a page's address shows which chamber's member it is for. "Statehouse"
+# is a building: South Carolina's scstatehouse.gov covers both chambers.
+# Maine's senators are at legislature.maine.gov/District17, which doesn't say
+# "senate".
+CHAMBER_PAGES = {
+    "upper": re.compile(r"senat|//legislature\.maine\.gov/district", re.IGNORECASE),
+    "lower": re.compile(r"(?<!state)house|assembly", re.IGNORECASE),
+}
+# Hosts only a government can have, and Pennsylvania's General Assembly.
+# Anyone can register another .us, .com or .org address.
+OFFICIAL_HOST = re.compile(
+    r"^https?://(?:[\w-]+\.)*(?:[\w-]+\.gov|state\.[a-z]{2}\.us|palegis\.us)(?:/|$)",
+    re.IGNORECASE,
+)
+# Illinois's current page for a member. Open States labels the site's older
+# .asp pages as homepages, and those no longer open (#175).
+ILLINOIS_PAGE = re.compile(
+    r"^https://(?:www\.)?ilga\.gov/(?:senate|house)/members/details/\d+$",
+    re.IGNORECASE,
+)
 # A date Open States knows only to the year or the month: "2023", "2020-09".
 PARTIAL_DATE = re.compile(r"(\d{4})(?:-(0[1-9]|1[0-2]))?")
 
@@ -426,7 +446,45 @@ def web_link(url: str | None) -> str | None:
     return url if url and WEB_LINK.match(url) else None
 
 
-def contacts(person: Person) -> dict[str, str | None]:
+def chambers_named(url: str) -> set[str]:
+    """The chambers a page's address names: {"upper"}, {"lower"}, both or neither."""
+    return {chamber for chamber, page in CHAMBER_PAGES.items() if page.search(url)}
+
+
+def website(person: Person, chamber: str | None) -> str | None:
+    """The person's homepage, for the seat they hold now.
+
+    chamber is the seat's map, or None for a statewide office. Open States
+    keeps the pages of past seats, often ahead of the current one, and a past
+    seat's page may now be someone else's. So a homepage that names only
+    another chamber is passed over. If that leaves none, an official page
+    naming this chamber is used, even with no label; party and campaign pages
+    are not. Illinois's current page comes before any homepage.
+    """
+    pages = [link for link in person.links if web_link(link.url)]
+    for link in pages:
+        if ILLINOIS_PAGE.match(link.url) and chamber in chambers_named(link.url):
+            return link.url
+    homepages = [link.url for link in pages if link.note == "homepage"]
+    for url in homepages:
+        named = chambers_named(url)
+        if not named or chamber in named:
+            return url
+    if not homepages:
+        return None
+    return next(
+        (
+            link.url
+            for link in pages
+            if link.note is None
+            and OFFICIAL_HOST.match(link.url)
+            and chamber in chambers_named(link.url)
+        ),
+        None,
+    )
+
+
+def contacts(person: Person, chamber: str | None) -> dict[str, str | None]:
     """Phone, address, email, website and contact form; the capitol office first."""
     offices = sorted(
         person.offices, key=lambda office: office.classification != "capitol"
@@ -438,7 +496,7 @@ def contacts(person: Person) -> dict[str, str | None]:
         "phone": phone,
         "office_address": address,
         "email": person.email,
-        "website": web_link(by_note.get("homepage")),
+        "website": website(person, chamber),
         "contact_form": web_link(by_note.get("webform")),
     }
 
@@ -572,7 +630,7 @@ def holder_rows(
                             )
                         ]
                     ),
-                    **contacts(person),
+                    **contacts(person, office.district_chamber),
                     "image_url": web_link(person.image),
                     "source_urls": sources,
                 }
