@@ -21,18 +21,27 @@ Usage:
     uv run --env-file .env python -m ingest.openstates_people
 """
 
+import calendar
 import re
 import sys
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date
+from typing import Annotated, Any
 from uuid import UUID
 
 import yaml
 from psycopg.types.multirange import Multirange
 from psycopg.types.range import Range
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 
 from ingest.db import connect
 from ingest.github_archive import download, latest_commit, read_files
@@ -83,6 +92,41 @@ STATE_PARTY_NAMES = {
 # Only links a browser treats as web pages; anything else (javascript:) is
 # dropped, since these are shown as links on the site.
 WEB_LINK = re.compile(r"^https?://\S+$")
+# A date Open States knows only to the year or the month: "2023", "2020-09".
+PARTIAL_DATE = re.compile(r"(\d{4})(?:-(0[1-9]|1[0-2]))?")
+
+
+def partial_date_span(value: object) -> tuple[date, date] | None:
+    """Return the first and last day of a year or month, or None for anything else.
+
+    YAML reads a bare 2023 as a number and 2020-09 as text, so both are
+    matched as text.
+    """
+    match = PARTIAL_DATE.fullmatch(str(value))
+    if match is None:
+        return None
+    year = int(match[1])
+    first, last = (int(match[2]), int(match[2])) if match[2] else (1, 12)
+    _, days = calendar.monthrange(year, last)
+    return date(year, first, 1), date(year, last, days)
+
+
+def first_day(value: object) -> object:
+    """Read a partial date as its first day; leave any other value alone."""
+    span = partial_date_span(value)
+    return span[0] if span else value
+
+
+def last_day(value: object) -> object:
+    """Read a partial date as its last day; leave any other value alone."""
+    span = partial_date_span(value)
+    return span[1] if span else value
+
+
+# A start counts from the first day it could mean and an end from the last,
+# so someone who may still hold a seat keeps it.
+StartDate = Annotated[date | None, BeforeValidator(first_day)]
+EndDate = Annotated[date | None, BeforeValidator(last_day)]
 
 
 # The parts of an Open States person file this loader reads. Open States adds
@@ -95,14 +139,29 @@ class Lenient(BaseModel):
 
 class Party(Lenient):
     name: str
-    end_date: date | None = None
+    end_date: EndDate = None
 
 
 class Role(Lenient):
     type: str
     district: str | None = None
-    start_date: date | None = None
-    end_date: date | None = None
+    start_date: StartDate = None
+    end_date: EndDate = None
+    # Whether each date is only a year or a month. Such a date says whether
+    # the role is held today, but is never shown as an exact day.
+    start_is_partial: bool = False
+    end_is_partial: bool = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def mark_partial_dates(cls, data: Any) -> Any:
+        """Note which dates are partial, before they are read as full ones."""
+        if not isinstance(data, dict):
+            return data
+        return data | {
+            "start_is_partial": partial_date_span(data.get("start_date")) is not None,
+            "end_is_partial": partial_date_span(data.get("end_date")) is not None,
+        }
 
 
 class ContactOffice(Lenient):
@@ -498,9 +557,21 @@ def holder_rows(
                         else None
                     ),
                     # Open States gives the role's dates: its start is the
-                    # first day of the person's stretch in the office.
-                    "took_office_on": role.start_date,
-                    "terms": Multirange([Range(role.start_date, role.end_date, "[)")]),
+                    # first day of the person's stretch in the office. The
+                    # tile shows both dates, so a partial one is left out;
+                    # the load that finds the role over removes the row.
+                    "took_office_on": None
+                    if role.start_is_partial
+                    else role.start_date,
+                    "terms": Multirange(
+                        [
+                            Range(
+                                role.start_date,
+                                None if role.end_is_partial else role.end_date,
+                                "[)",
+                            )
+                        ]
+                    ),
                     **contacts(person),
                     "image_url": web_link(person.image),
                     "source_urls": sources,
