@@ -232,6 +232,41 @@ def test_a_role_is_held_from_its_start_until_its_end():
     assert openstates_people.holds_on(Role(type="upper"), TODAY)
 
 
+def test_a_year_or_month_alone_is_read_as_the_span_it_names():
+    # Open States writes some past terms this way, quoted or not.
+    sam = openstates_people.parse_person(
+        f"id: ocd-person/{SENATOR_ID}\n"
+        "name: Sam\n"
+        "party:\n"
+        "  - name: Republican\n    end_date: '2021'\n"
+        "  - name: Democratic\n"
+        "roles:\n"
+        "  - type: upper\n    start_date: 2020-02\n    end_date: 2023\n"
+        "  - type: lower\n    start_date: '2018'\n    end_date: 2020-02\n".encode()
+    )
+
+    assert [(role.start_date, role.end_date) for role in sam.roles] == [
+        (date(2020, 2, 1), date(2023, 12, 31)),
+        (date(2018, 1, 1), date(2020, 2, 29)),
+    ]
+    assert sam.party[0].end_date == date(2021, 12, 31)
+
+
+def test_a_full_date_is_not_partial():
+    role = Role(type="upper", start_date=date(2023, 1, 11), end_date=date(2027, 1, 13))
+
+    assert not role.start_is_partial
+    assert not role.end_is_partial
+
+
+@pytest.mark.parametrize("wrong", ["2020-13", "20", "last year"])
+def test_a_date_that_names_no_year_or_month_is_refused(wrong):
+    file = person(SENATOR_ID, "Sam Senator", "upper", "13", end=f"'{wrong}'")
+
+    with pytest.raises(ValueError, match=r"^roles\.0\.end_date: "):
+        openstates_people.parse_person(file)
+
+
 def test_a_district_number_is_padded_to_match_the_map():
     codes = openstates_people.place("7", "lower", {}, {"lower": {"007"}})
 
@@ -473,6 +508,52 @@ def test_a_role_with_no_start_date_loads_without_one(illinois_offices):
 
     house = [row for row in holders(illinois_offices) if row[0] == "state-house"]
     assert house[0][6] is None
+
+
+def test_a_past_role_with_only_a_year_does_not_hold_back_the_state(illinois_offices):
+    # On 2026-12-29 six files like this one held back five whole states.
+    past = "roles:\n  - type: lower\n    district: '9'\n    end_date: '2023'\n"
+    senator = SENATOR.replace(b"roles:\n", past.encode())
+
+    failed = openstates_people.load(
+        illinois_offices, ALL | people(senator=senator), SHA, TODAY
+    )
+
+    assert failed == []
+    rows = [row for row in holders(illinois_offices) if row[2] == "Sam Senator"]
+    assert [row[0] for row in rows] == ["state-senate"]
+
+
+def test_a_start_with_only_a_year_is_never_stored_as_an_exact_day(illinois_offices):
+    rep = person(REP_ID, "Riley Rep", "lower", "7", start="'2023'")
+
+    openstates_people.load(illinois_offices, ALL | people(rep=rep), SHA, TODAY)
+
+    house = [row for row in holders(illinois_offices) if row[0] == "state-house"]
+    assert house[0][2] == "Riley Rep"
+    assert house[0][6] is None
+
+
+def test_an_end_with_only_a_month_holds_until_its_last_day_and_is_not_stored(
+    illinois_offices,
+):
+    # The tile prints the stored end ("This term ends ..."), so a month alone
+    # is stored as no end; the load on the month's last day drops the person.
+    neighbor = person(
+        "6fa459ea-ee8a-3ca4-894e-db77e160355e", "Quinn Rep", "lower", "8",
+        end="2026-12",
+    )  # fmt: skip
+    files = ALL | people(neighbor=neighbor)
+    terms = """
+        SELECT lower(terms), upper(terms) FROM state_officials
+        WHERE name = 'Quinn Rep'
+    """
+
+    openstates_people.load(illinois_offices, files, SHA, date(2026, 12, 30))
+    assert illinois_offices.execute(terms).fetchall() == [(date(2023, 1, 11), None)]
+
+    openstates_people.load(illinois_offices, files, SHA, date(2026, 12, 31))
+    assert illinois_offices.execute(terms).fetchall() == []
 
 
 def test_an_office_with_nobody_fails_the_state_and_keeps_its_rows(
