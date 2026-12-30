@@ -13,6 +13,7 @@ from datetime import date
 import pytest
 from helpers import last_run
 
+from app.state_officials import find_state_official
 from ingest import curated_offices, openstates_people
 from ingest.openstates_people import ContactOffice, Link, Party, Person, Role
 
@@ -222,13 +223,13 @@ def test_a_broken_person_file_names_the_field():
 # Rules for one person
 
 
-def test_a_role_is_held_from_its_start_until_its_end():
+def test_a_role_is_held_from_its_start_through_its_end():
     role = Role(type="upper", start_date=date(2023, 1, 11), end_date=date(2027, 1, 13))
 
     assert not openstates_people.holds_on(role, date(2023, 1, 10))
     assert openstates_people.holds_on(role, date(2023, 1, 11))
-    assert openstates_people.holds_on(role, date(2027, 1, 12))
-    assert not openstates_people.holds_on(role, date(2027, 1, 13))
+    assert openstates_people.holds_on(role, date(2027, 1, 13))
+    assert not openstates_people.holds_on(role, date(2027, 1, 14))
     assert openstates_people.holds_on(Role(type="upper"), TODAY)
 
 
@@ -624,7 +625,7 @@ def test_an_end_with_only_a_month_holds_until_its_last_day_and_is_not_stored(
     illinois_offices,
 ):
     # The tile prints the stored end ("This term ends ..."), so a month alone
-    # is stored as no end; the load on the month's last day drops the person.
+    # is stored as no end; the load after the month's last day drops the person.
     neighbor = person(
         "6fa459ea-ee8a-3ca4-894e-db77e160355e", "Quinn Rep", "lower", "8",
         end="2026-12",
@@ -635,11 +636,100 @@ def test_an_end_with_only_a_month_holds_until_its_last_day_and_is_not_stored(
         WHERE name = 'Quinn Rep'
     """
 
-    openstates_people.load(illinois_offices, files, SHA, date(2026, 12, 30))
+    openstates_people.load(illinois_offices, files, SHA, date(2026, 12, 31))
     assert illinois_offices.execute(terms).fetchall() == [(date(2023, 1, 11), None)]
 
-    openstates_people.load(illinois_offices, files, SHA, date(2026, 12, 31))
+    openstates_people.load(illinois_offices, files, SHA, date(2027, 1, 1))
     assert illinois_offices.execute(terms).fetchall() == []
+
+
+# The last day of a term
+
+LAST_DAY = date(2027, 1, 3)
+NEXT_DAY = date(2027, 1, 4)
+
+
+def serving(conn, day: date) -> list[tuple[str, str]]:
+    """Each legislator the site shows on the day, with their office."""
+    return conn.execute(
+        """
+        SELECT o.slug, s.name
+        FROM state_officials AS s JOIN state_offices AS o ON o.id = s.office_id
+        WHERE o.category = 'legislature' AND s.terms @> %s::date
+        ORDER BY o.slug, s.name
+        """,
+        (day,),
+    ).fetchall()
+
+
+def test_a_member_stays_through_their_last_day_and_the_tile_gives_that_date(
+    illinois_offices,
+):
+    leaving = person(REP_ID, "Riley Rep", "lower", "7", end="2027-01-03")
+
+    # The same whether the last load was weeks before or on the day itself.
+    for load_day in (TODAY, LAST_DAY):
+        openstates_people.load(
+            illinois_offices, ALL | people(rep=leaving), SHA, load_day
+        )
+        assert ("state-house", "Riley Rep") in serving(illinois_offices, LAST_DAY)
+        assert ("state-house", "Riley Rep") not in serving(illinois_offices, NEXT_DAY)
+        tile = find_state_official(illinois_offices, REP_ID, LAST_DAY)
+        assert tile is not None
+        assert tile["term_ends_on"] == LAST_DAY
+
+
+@pytest.mark.parametrize("seats", [1, 2])
+def test_a_successor_who_starts_on_the_last_day_takes_the_seat_that_day(
+    committing_conn, seats
+):
+    offices = ILLINOIS.replace(
+        "    districts: lower\n",
+        f"    districts: lower\n    seats_by_district:\n      '7': {seats}\n",
+    )
+    curated_offices.load(committing_conn, {"il.yaml": offices.encode()}, CURATED_SHA)
+    leaving = person(REP_ID, "Riley Rep", "lower", "7", end="2027-01-03")
+    successor = person(NEW_REP_ID, "Nia Newrep", "lower", "7", start="2027-01-03")
+    files = ALL | people(rep=leaving, successor=successor)
+    if seats == 2:
+        files |= people(second=person(SECOND_REP_ID, "Robin Rep", "lower", "7"))
+
+    assert openstates_people.load(committing_conn, files, SHA, LAST_DAY) == []
+
+    house = [
+        name for slug, name in serving(committing_conn, LAST_DAY) if "house" in slug
+    ]
+    assert house == ["Nia Newrep", "Robin Rep"][:seats]
+
+
+def test_a_member_who_changes_chamber_is_never_in_both(illinois_offices):
+    # As four Minnesota members do on January 4, 2027.
+    moving = person(
+        REP_ID, "Riley Rep", "lower", "7", end="2027-01-03"
+    ).replace(
+        b"sources:\n",
+        b"  - type: upper\n    district: '14'\n    start_date: 2027-01-03\nsources:\n",
+    )  # fmt: skip
+    neighbor = person(SECOND_REP_ID, "Robin Rep", "lower", "8")
+    files = ALL | people(rep=moving, neighbor=neighbor)
+
+    assert openstates_people.load(illinois_offices, files, SHA, LAST_DAY) == []
+
+    assert [
+        seat for seat in serving(illinois_offices, LAST_DAY) if "Riley" in seat[1]
+    ] == [("state-senate", "Riley Rep")]
+
+
+def test_a_member_who_wins_again_keeps_the_seat_on_the_day_between(illinois_offices):
+    again = person(REP_ID, "Riley Rep", "lower", "7", end="2027-01-03").replace(
+        b"sources:\n",
+        b"  - type: lower\n    district: '7'\n    start_date: 2027-01-03\nsources:\n",
+    )
+
+    openstates_people.load(illinois_offices, ALL | people(rep=again), SHA, LAST_DAY)
+
+    assert ("state-house", "Riley Rep") in serving(illinois_offices, LAST_DAY)
+    assert ("state-house", "Riley Rep") in serving(illinois_offices, date(2028, 1, 1))
 
 
 def test_an_office_with_nobody_fails_the_state_and_keeps_its_rows(
@@ -758,10 +848,11 @@ def test_a_holders_role_dates_become_their_term(illinois_offices):
         WHERE source = 'openstates' ORDER BY name
         """
     ).fetchall()
+    # A range stops before its upper day: January 13 is the senator's last.
     assert terms == [
         ("Gale Governor", "2019-01-14", "{[2019-01-14,)}"),
         ("Riley Rep", "2023-01-11", "{[2023-01-11,)}"),
-        ("Sam Senator", "2023-01-11", "{[2023-01-11,2027-01-13)}"),
+        ("Sam Senator", "2023-01-11", "{[2023-01-11,2027-01-14)}"),
     ]
 
 
