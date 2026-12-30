@@ -16,6 +16,7 @@ import psycopg
 import pytest
 from helpers import last_run
 
+from app.state_officials import find_state_official
 from ingest import curated_offices
 
 SHA = "9fcb0d4c08fb3ee5c58947345bcab441b08dda70"
@@ -442,6 +443,122 @@ def test_a_vacant_override_can_name_nobody(conn):
             """,
             (office_id,),
         )
+
+
+# Notices that a contact detail is known to be out of date. The test database
+# holds Illinois's real maps, which have House districts 7 and 10 but no 777.
+
+NOTICE = """\
+  - office: {office}
+    {whose}
+    about: contact
+    checked_on: 2026-12-29
+    recheck_by: 2027-01-29
+    sources:
+      - url: https://example.gov/roster
+        quote: "Phone: 217-555-0199"
+        read_on: 2026-12-29
+      - url: https://example.gov/roster
+        quote: "Room 100"
+        read_on: 2026-12-29
+"""
+
+
+def with_notices(*notices, offices=(GOVERNOR, HOUSE), holders=()) -> bytes:
+    """Return the made-up Illinois file with notices, each an office and whose detail it is."""
+    text = illinois(offices=offices, holders=holders) + DISTRICT_NAMES + "notices:\n"
+    for office, whose in notices:
+        text += NOTICE.format(office=office, whose=whose)
+    return text.replace("    \n", "").encode()
+
+
+def notices(conn):
+    return rows(
+        conn,
+        """
+        SELECT o.slug, n.person_id::text, n.district_codes, n.seat_label, n.about,
+               n.checked_on, n.recheck_by, n.source_urls, n.source
+        FROM state_notices AS n
+        JOIN state_offices AS o ON o.id = n.office_id
+        ORDER BY o.slug, n.district_codes NULLS LAST
+        """,
+    )
+
+
+def test_a_states_notices_are_stored_for_a_seat_a_person_or_an_office(committing_conn):
+    file = with_notices(
+        ("state-house", 'district: "7"'),
+        ("state-house", "district: 10A"),
+        ("state-house", f"person: ocd-person/{NEW_REP_ID}"),
+        ("governor", ""),
+    )
+
+    assert curated_offices.load(committing_conn, {"il.yaml": file}, SHA) == []
+
+    # A page quoted twice is cited once.
+    rest = ("contact", date(2026, 12, 29), date(2027, 1, 29),
+            ["https://example.gov/roster"], SHA)  # fmt: skip
+    assert notices(committing_conn) == [
+        ("governor", None, None, None, *rest),
+        ("state-house", None, ["007"], None, *rest),
+        ("state-house", None, ["010"], "Seat A", *rest),
+        ("state-house", NEW_REP_ID, None, None, *rest),
+    ]
+
+
+def test_a_notice_for_a_curated_seat_reaches_whoever_holds_it(committing_conn):
+    # Stored as "07", as the congressional map and the holder's row write it.
+    file = with_notices(
+        ("state-board-of-education", 'district: "7"'),
+        offices=(BOARD, HOUSE),
+        holders=(BOARD_HOLDERS,),
+    )
+
+    assert curated_offices.load(committing_conn, {"il.yaml": file}, SHA) == []
+
+    checked = {
+        name: official["contacts_checked_on"]
+        for person_id, name in rows(
+            committing_conn, "SELECT person_id::text, name FROM state_officials"
+        )
+        if (official := find_state_official(committing_conn, person_id))
+    }
+    assert checked == {"Dana District": date(2026, 12, 29), "Avery Atlarge": None}
+
+
+def test_notices_are_replaced_on_each_load(committing_conn):
+    file = with_notices(("governor", ""))
+    curated_offices.load(committing_conn, {"il.yaml": file}, SHA)
+    curated_offices.load(committing_conn, {"il.yaml": file}, SHA)
+    assert len(notices(committing_conn)) == 1
+
+    # The change that corrects the detail takes the notice out of the file.
+    corrected = illinois(offices=(GOVERNOR, HOUSE), holders=()).encode()
+    curated_offices.load(committing_conn, {"il.yaml": corrected}, SHA)
+
+    assert notices(committing_conn) == []
+
+
+@pytest.mark.parametrize(
+    ("whose", "problem"),
+    [
+        (['district: "777"'], "notice state-house: lower district '777' is not on"),
+        (["district: Tribal seat"], "the seat has no district on the map, so name"),
+        (
+            ['district: "10"', 'district: "010"'],
+            "is for the same seat under a different",
+        ),
+    ],
+)
+def test_a_notice_that_would_go_astray_fails_the_state_saying_why(
+    committing_conn, capsys, whose, problem
+):
+    file = with_notices(*(("state-house", line) for line in whose))
+
+    assert curated_offices.load(committing_conn, {"il.yaml": file}, SHA) == ["il.yaml"]
+
+    assert problem in capsys.readouterr().out
+    assert notices(committing_conn) == []
 
 
 def with_district_parts() -> bytes:

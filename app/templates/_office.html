@@ -41,6 +41,14 @@
     {% if official.took_office_on %}
     <p class="service">In office since {{ official.took_office_on | long_date }}</p>
     {% endif %}
+    {# Said only when a page we cite shows our details are wrong and the right
+       ones aren't known yet (state_notices), above the details it is about. #}
+    {% if official.contacts_checked_on and (official.phone or official.email or official.website or official.contact_form or official.office_address) %}
+    <p class="outdated-notice">
+      We know these contact details are out of date. We're working to confirm
+      the current ones with official sources. Last checked {{ official.contacts_checked_on | long_date }}.
+    </p>
+    {% endif %}
     {# Only a web address is ever made into a link. #}
     <ul class="contact contact-links">
       {% if official.phone %}

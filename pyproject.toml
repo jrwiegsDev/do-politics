@@ -64,4 +64,4 @@ show_missing = true
 fail_under = 90
 
 [tool.uv.sources]
-state-officeholders = { git = "https://github.com/jrwiegsDev/state-officeholders", rev = "44a63a70dd45c77de5be450545a18d5ee32181e5" }
+state-officeholders = { git = "https://github.com/jrwiegsDev/state-officeholders", rev = "33cbc6d3ab39ae3f15a5056154bf429d6cc4d990" }

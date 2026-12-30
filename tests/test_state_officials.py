@@ -4,6 +4,7 @@ from datetime import date
 from unittest.mock import ANY
 from uuid import uuid4
 
+import psycopg
 import pytest
 from helpers import (
     REP_13,
@@ -13,6 +14,7 @@ from helpers import (
     add_action_link,
     add_illinois_state_officials,
     add_state_contact,
+    add_state_notice,
     add_state_office,
     add_state_official,
     names,
@@ -665,6 +667,106 @@ def test_another_persons_contact_is_never_used(conn):
     assert found is not None
     assert found["email"] == "h@x.gov"
     assert found["contact_sources"] == []
+
+
+# Contact details known to be out of date
+
+CHECKED = date(2026, 12, 1)
+
+
+def contacts_checked_on(conn, person_id) -> date | None:
+    """The day a notice says the person's contacts were last checked, if one does."""
+    found = find_state_official(conn, person_id, ON_DATE)
+    assert found is not None
+    return found["contacts_checked_on"]
+
+
+def test_a_persons_notice_is_found_with_its_source_and_nobody_elses(conn):
+    senate = add_state_office(
+        conn, "state-senate", "State Senator", "legislature", "upper"
+    )
+    frankie = add_state_official(conn, senate, "Frankie", district_codes=["048"])
+    sam = add_state_official(conn, senate, "Sam", district_codes=["047"])
+    add_state_notice(conn, senate, CHECKED, person_id=frankie)
+
+    assert contacts_checked_on(conn, frankie) == CHECKED
+    assert contacts_checked_on(conn, sam) is None
+    found = find_state_official(conn, frankie, ON_DATE)
+    assert found is not None
+    assert found["contact_sources"] == ["https://roster.example.gov/members"]
+
+
+def test_a_persons_notice_is_for_one_office_only(conn):
+    # A senator who becomes treasurer leaves the senate's notice behind.
+    senate = add_state_office(
+        conn, "state-senate", "State Senator", "legislature", "upper"
+    )
+    treasurer = add_state_office(conn, "treasurer", "Treasurer")
+    frankie = add_state_official(conn, treasurer, "Frankie")
+    add_state_notice(conn, senate, CHECKED, person_id=frankie)
+
+    assert contacts_checked_on(conn, frankie) is None
+
+
+def test_a_seats_notice_is_for_whoever_holds_that_seat(conn):
+    house = add_state_office(
+        conn, "state-house", "State Representative", "legislature", "lower"
+    )
+    seat_a = add_state_official(
+        conn, house, "Ann", district_codes=["096"], seat_label="Seat A"
+    )
+    seat_b = add_state_official(
+        conn, house, "Bo", district_codes=["096"], seat_label="Seat B"
+    )
+    next_door = add_state_official(
+        conn, house, "Cy", district_codes=["095"], seat_label="Seat A"
+    )
+    add_state_notice(conn, house, CHECKED, district_codes=["096"], seat_label="Seat A")
+
+    assert contacts_checked_on(conn, seat_a) == CHECKED
+    assert contacts_checked_on(conn, seat_b) is None
+    assert contacts_checked_on(conn, next_door) is None
+
+
+def test_an_offices_notice_is_for_whoever_holds_it(conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    harper = add_state_official(conn, governor, "Harper")
+    add_state_notice(conn, governor, CHECKED)
+
+    assert contacts_checked_on(conn, harper) == CHECKED
+
+
+def test_an_overdue_notice_stays(conn):
+    # The detail is still wrong; only the fix takes the notice away.
+    governor = add_state_office(conn, "governor", "Governor")
+    harper = add_state_official(conn, governor, "Harper")
+    long_ago = date(2020, 1, 1)
+    add_state_notice(conn, governor, long_ago, recheck_by=date(2020, 2, 1))
+
+    assert contacts_checked_on(conn, harper) == long_ago
+
+
+def test_a_notice_about_something_else_says_nothing_of_the_contacts(conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    harper = add_state_official(conn, governor, "Harper")
+    add_state_notice(conn, governor, CHECKED, about="term")
+
+    found = find_state_official(conn, harper, ON_DATE)
+
+    assert found is not None
+    assert found["contacts_checked_on"] is None
+    assert found["contact_sources"] == []
+
+
+def test_a_notice_names_a_person_or_a_seat_never_both(conn):
+    senate = add_state_office(
+        conn, "state-senate", "State Senator", "legislature", "upper"
+    )
+
+    with pytest.raises(psycopg.errors.CheckViolation):
+        add_state_notice(
+            conn, senate, CHECKED, person_id=str(uuid4()), district_codes=["048"]
+        )
 
 
 # Seats with nobody listed: the page says they are being updated
