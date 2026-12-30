@@ -327,16 +327,30 @@ ingest.votes.VoteNotPosted: Senate vote 284, held 2026-12-02, is still not poste
 ```
 
 ```
-ingest.votes.VoteNotPosted: House roll call 334 is still not posted, though roll call 335 was held 2026-12-02: https://clerk.house.gov/evs/2026/roll334.xml
+ingest.votes.VoteNotPosted: House roll call 334, held 2026-12-02, is still not posted: https://clerk.house.gov/evs/2026/roll334.xml
 ```
 
 A chamber held the vote more than three days ago and its page is still not up. A vote that is only late gets three days, and ends each run quietly with a line such as `Senate vote 284, held 2026-12-02, is not posted yet; the next run tries again`. So this is rare, and the loader cannot get past it on its own: it loads votes in order, and every vote after this one waits behind it.
 
 Nothing is lost. The votes saved before it are kept, the other chamber still loads, and each night tries again.
 
-1. Open the address from the error in a browser. The Senate redirects a missing vote to a "roll call vote not available" page; the House Clerk shows `Error sanitizing file`.
+1. Open the address from the error in a browser. The Senate redirects a missing vote to a "roll call vote not available" page; the House Clerk shows `The vote file could not be read`.
 2. If the page is up now, leave it for the next night, or open `load-votes` and click **Trigger Run** to catch up now.
-3. If it is still missing, check the chamber's own list of votes ([Senate](https://www.senate.gov/legislative/votes_new.htm), [House](https://clerk.house.gov/Votes)) to see whether the vote is shown there. Each night fails the same way, with the email, until the chamber posts it. If it stays missing for a week, write to the chamber's webmaster with the address.
+3. If it is still missing, check the chamber's own list of votes ([Senate](https://www.senate.gov/legislative/votes_new.htm), [House](https://clerk.house.gov/evslegacy/2026/index.asp), with the year in the address) to see whether the vote is shown there. Each night fails the same way, with the email, until the chamber posts it. If it stays missing for a week, write to the chamber's webmaster with the address.
+
+## When load-votes fails on the House Clerk's list
+
+`load-votes` shows **Failed run**, and its **Logs** hold:
+
+```
+ValueError: https://clerk.house.gov/evslegacy/2026/index.asp lists no votes, though roll call 383 is already loaded: the page has moved or changed its layout
+```
+
+The House loader reads that page to learn which roll calls exist. The Clerk calls it the "Legacy View", so it may be replaced one day. Nothing is lost and the Senate still loads, but no new House votes load until this is fixed.
+
+1. Open the address in a browser. If the page is gone, look for its replacement from the [Clerk's votes page](https://clerk.house.gov/Votes).
+2. If it is there with votes on it, its layout changed.
+3. Either way, `house_list` in `ingest/votes.py` needs the new address or layout.
 
 ## Deploy order: cron jobs can get new code before the migration runs
 
@@ -532,5 +546,5 @@ On the day, once the swearing-in is done:
 
 1. Check the [congress-legislators commits](https://github.com/unitedstates/congress-legislators/commits/main) for one adding the new members.
 2. Open `load-members-and-officials` and click **Trigger Run**. It loads members, then officials, then a photo of each new member (`--missing-only`). Its **Logs** end with how many photos were saved and which members no source has a photo of yet; those are tried again each night.
-3. When it finishes, open `load-votes` and click **Trigger Run**. If it fails on a member who isn't stored yet, see the section above.
+3. When it finishes, open `load-votes` and click **Trigger Run**. If it fails on a member who isn't stored yet, see the section above. Its **Logs** should show the House's first roll calls. If a line says one "is up but not on the Clerk's list", check the next day that the year's list has appeared (`https://clerk.house.gov/evslegacy/2027/index.asp`): the votes load without it that day, but the next run fails if it is still missing.
 4. On dopolitics.org, look up an address whose representative is new and open their tile, then open a re-elected member's tile and check it shows attendance and pay for 2025 and 2026.

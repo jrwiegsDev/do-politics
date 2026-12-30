@@ -13,6 +13,7 @@ today's date, and the session before it is checked as well.
 """
 
 import argparse
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
@@ -21,13 +22,14 @@ from itertools import islice
 from time import sleep
 from zoneinfo import ZoneInfo
 
+from bs4 import BeautifulSoup
 from psycopg.rows import dict_row
 
 from ingest.bills import bill_for
 from ingest.categories import categorize, is_known
 from ingest.congress import session_year, sessions_to_check, today_in_washington
 from ingest.db import connect
-from ingest.fetch import read_url
+from ingest.fetch import ATTEMPTS, NETWORK_ERRORS, read_url
 from ingest.logs import configure_logging, counted
 from ingest.runs import record_run
 from ingest.user_agent import USER_AGENT
@@ -42,6 +44,10 @@ PAUSE_SECONDS = 0.5
 # How many days a chamber has to post a vote it has held before a run fails
 # over it. Three lets a Friday vote appear by Monday.
 POSTING_DAYS = 3
+
+# Part of what the Clerk's site says, with HTTP 500, for a roll call it has no
+# file for. Until 2026-12-30 it sent HTTP 200 and a small error document.
+NO_HOUSE_FILE = b"vote file could not be read"
 
 LAST_LOADED_SQL = """
 SELECT coalesce(max(roll_number), 0)
@@ -132,6 +138,12 @@ def house_url(congress: int, session: int, number: int) -> str:
     return f"https://clerk.house.gov/evs/{year}/roll{number:03d}.xml"
 
 
+def house_list_url(congress: int, session: int) -> str:
+    return (
+        f"https://clerk.house.gov/evslegacy/{session_year(congress, session)}/index.asp"
+    )
+
+
 def senate_url(congress: int, session: int, number: int) -> str:
     folder = f"vote{congress}{session}"
     return f"https://www.senate.gov/legislative/LIS/roll_call_votes/{folder}/vote_{congress}_{session}_{number:05d}.xml"
@@ -141,7 +153,7 @@ def senate_menu_url(congress: int, session: int) -> str:
     return f"https://www.senate.gov/legislative/LIS/roll_call_lists/vote_menu_{congress}_{session}.xml"
 
 
-def fetch_xml(url: str) -> ET.Element:
+def fetch_xml(url: str, attempts: int = ATTEMPTS) -> ET.Element:
     """Download one XML document and return its root element.
 
     The Senate answers an address that does not exist by redirecting to a
@@ -149,7 +161,7 @@ def fetch_xml(url: str) -> ET.Element:
     anywhere but the address asked for is what marks a miss.
     """
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    fetched = read_url(request, timeout=30)
+    fetched = read_url(request, timeout=30, attempts=attempts)
     if fetched.url != url:
         raise NotPublished(url)
     return ET.fromstring(fetched.body)
@@ -276,55 +288,107 @@ def parse_senate(
     return vote, positions
 
 
+def fetch_house_vote(url: str, attempts: int = ATTEMPTS) -> ET.Element:
+    """Download one House roll call, or raise NotPublished if the Clerk has no file for it."""
+    try:
+        root = fetch_xml(url, attempts)
+    except urllib.error.HTTPError as error:
+        if error.code == 500 and NO_HOUSE_FILE in error.read():
+            raise NotPublished(url) from None
+        raise
+    if root.tag != "rollcall-vote":
+        raise NotPublished(url)
+    return root
+
+
+def house_list(congress: int, session: int) -> dict[int, date]:
+    """Return the date of each vote on the Clerk's list for a session, by its number.
+
+    The list shows only the latest votes, so its highest number is how many
+    the session has held. A session that has not held a vote yet has no list.
+
+    The list gives a vote's day and month, such as "21-Dec", and is filed
+    under the year the session began. A session ends by January 3, so a vote
+    held on January 1 or 2 was in the year after.
+    """
+    url = house_list_url(congress, session)
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        page = read_url(request, timeout=30).body
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return {}
+        raise
+
+    year = session_year(congress, session)
+    dates = {}
+    for row in BeautifulSoup(page, "html.parser").find_all("tr"):
+        cells = [cell.get_text(strip=True) for cell in row.find_all("td")]
+        if len(cells) < 2 or not cells[0].isdigit():
+            continue
+        held_on = datetime.strptime(f"{cells[1]}-{year}", "%d-%b-%Y").date()
+        if (held_on.month, held_on.day) < (1, 3):
+            held_on = held_on.replace(year=year + 1)
+        dates[int(cells[0])] = held_on
+    return dates
+
+
 def house_votes(
     congress: int, session: int, after: int, today: date
 ) -> Iterator[tuple[dict, list[dict]]]:
-    """Yield each House roll call after the given number, stopping at the first one missing.
+    """Yield each House roll call after the given number, oldest first, up to the newest listed.
 
-    The Clerk answers HTTP 200 with a small error document for a roll call
-    that does not exist, so the root element is what tells a vote from a miss.
-    A miss only ends this run: the next run asks for the same number again,
-    once check_house_gap has made sure the miss is not hiding later votes.
+    The Clerk's list says how far to go, because the site's answer for a roll
+    call that does not exist looks like a failure of the site. A listed vote
+    can still be missing its page, as in the Senate: that ends the run
+    quietly while the vote is recent, and fails it once the vote is older.
     """
-    number = after + 1
-    while True:
-        url = house_url(congress, session, number)
-        root = fetch_xml(url)
-        if root.tag != "rollcall-vote":
-            check_house_gap(congress, session, number, today)
-            return
+    listed = house_list(congress, session)
+    if after and not listed:
+        raise ValueError(
+            f"{house_list_url(congress, session)} lists no votes, though roll call "
+            f"{after} is already loaded: the page has moved or changed its layout"
+        )
 
-        yield parse_house(root, url)
-        number += 1
+    newest = max(listed, default=0)
+    for number in range(after + 1, newest + 1):
         sleep(PAUSE_SECONDS)
+        url = house_url(congress, session, number)
+        try:
+            root = fetch_house_vote(url)
+        except NotPublished:
+            # A vote older than the ones shown was held by the oldest shown.
+            held_on = min(day for shown, day in listed.items() if shown >= number)
+            if still_posting(held_on, today):
+                print(
+                    f"House roll call {number}, held {held_on}, is not posted yet; "
+                    "the next run tries again"
+                )
+                return
+            raise VoteNotPosted(
+                f"House roll call {number}, held {held_on}, is still not posted: {url}"
+            ) from None
+        yield parse_house(root, url)
+
+    number = max(after, newest) + 1
+    while (root := unlisted_house_vote(congress, session, number)) is not None:
+        print(f"House roll call {number} is up but not on the Clerk's list")
+        yield parse_house(root, house_url(congress, session, number))
+        number += 1
 
 
-def check_house_gap(congress: int, session: int, missing: int, today: date) -> None:
-    """Fail the run if a House roll call is missing while a later one is up.
+def unlisted_house_vote(congress: int, session: int, number: int) -> ET.Element | None:
+    """Ask once for the roll call after the last one listed, in case the list is behind.
 
-    The Clerk keeps no list of votes, so this asks for the number after the
-    missing one. With none there, the missing number simply has not been
-    held yet. With one there, the missing roll call was held but not posted:
-    fine while the later one is recent, and a failed run once it is older.
+    Without this, a list the Clerk stopped updating would look like a House
+    that stopped voting. Normally there is no such vote, and how the site says
+    so has changed before, so any answer but a vote means there is none.
     """
     sleep(PAUSE_SECONDS)
-    url = house_url(congress, session, missing + 1)
-    root = fetch_xml(url)
-    if root.tag != "rollcall-vote":
-        return
-
-    vote, _ = parse_house(root, url)
-    held_on = vote["voted_at"].astimezone(EASTERN).date()
-    if still_posting(held_on, today):
-        print(
-            f"House roll call {missing} is not posted yet (roll call {missing + 1} "
-            f"was held {held_on}); the next run tries again"
-        )
-        return
-    raise VoteNotPosted(
-        f"House roll call {missing} is still not posted, though roll call "
-        f"{missing + 1} was held {held_on}: {house_url(congress, session, missing)}"
-    )
+    try:
+        return fetch_house_vote(house_url(congress, session, number), attempts=1)
+    except (NotPublished, ET.ParseError, *NETWORK_ERRORS):
+        return None
 
 
 def held_dates(menu: ET.Element) -> dict[int, date]:

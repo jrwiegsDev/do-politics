@@ -4,6 +4,8 @@ The XML below is made up, in each chamber's real layout, so no test
 downloads anything and none depends on a real member staying in office.
 """
 
+import io
+import urllib.error
 import xml.etree.ElementTree as ET
 from datetime import UTC, date, datetime
 
@@ -11,11 +13,14 @@ import psycopg
 import pytest
 from helpers import add_members, last_run
 
+from ingest.fetch import Download
 from ingest.votes import (
     EASTERN,
     NotPublished,
     VoteNotPosted,
     check_belongs,
+    house_list,
+    house_list_url,
     house_url,
     house_votes,
     load,
@@ -59,8 +64,27 @@ HOUSE_XML = """
 </rollcall-vote>
 """
 
-# What the Clerk sends, with HTTP 200, for a roll call that does not exist.
-MISSING_XML = '<xml>Error sanitizing file "roll999.xml". Please try again.</xml>'
+# What the Clerk sends for a roll call that does not exist: with HTTP 500 since
+# 2026-12-30, and with HTTP 200 before that.
+UNREADABLE = b"The vote file could not be read. Please try again later."
+MISSING_XML = b'<xml>Error sanitizing file "roll999.xml". Please try again.</xml>'
+
+# The Clerk's list of a year's votes, newest first, in its real layout. It
+# shows only the latest votes, each with its day and month.
+HOUSE_LIST_HTML = """
+<HTML><BODY><TABLE BORDER="1" WIDTH="100%"><TR>
+<TH><FONT FACE="Arial" SIZE="-1">Roll</FONT></TH>
+<TH><FONT FACE="Arial" SIZE="-1">Date</FONT></TH>
+<TH><FONT FACE="Arial" SIZE="-1">Issue</FONT></TH></TR>
+{rows}</TABLE><BR><FONT SIZE="3">
+<A HREF="ROLL_000.asp">Roll Calls 1 Thru 99</A><BR>
+</FONT></BODY></HTML>
+"""
+HOUSE_LIST_ROW = """
+<TR><TD><A HREF="http://clerk.house.gov/cgi-bin/vote.asp?year=2026&rollnumber={number}">{number}</A></TD>
+<TD><FONT FACE="Arial" SIZE="-1">{day}</FONT></TD>
+<TD><FONT FACE="Arial" SIZE="-1"><A HREF="https://www.congress.gov/bill/119th-congress/house-bill/9999">H R 9999</A></FONT></TD></TR>
+"""
 
 # The two spaces before the time are in the Senate's real files.
 SENATE_XML = """
@@ -127,9 +151,50 @@ def count(conn, table: str) -> int:
     return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
 
-def fake_fetch(documents: dict[str, ET.Element]):
-    """Stand in for fetch_xml: known addresses get their document, the rest get the Clerk's error."""
-    return lambda url: documents.get(url, ET.fromstring(MISSING_XML))
+def house_list_html(days: dict[int, str]) -> bytes:
+    """The Clerk's list showing these votes, by number, with their days ("25-Mar")."""
+    rows = [
+        HOUSE_LIST_ROW.format(number=number, day=days[number])
+        for number in sorted(days, reverse=True)
+    ]
+    return HOUSE_LIST_HTML.format(rows="".join(rows)).encode()
+
+
+def refused(url: str, code: int, body: bytes = b"") -> urllib.error.HTTPError:
+    """The error urllib raises for an answer with this status."""
+    return urllib.error.HTTPError(url, code, "", None, io.BytesIO(body))  # ty: ignore[invalid-argument-type]
+
+
+@pytest.fixture
+def clerk(monkeypatch, no_waiting):
+    """Stand in for the Clerk's site, and return the requests it was sent.
+
+    Call it with the votes that are up, by address, and each session's list,
+    by address. As on the real site, a list that does not exist answers 404.
+    missing is the answer for a vote that does not exist: a status, or a body
+    sent with HTTP 200.
+    """
+
+    def start(votes, lists, missing=500):
+        asked = []
+
+        def read_url(request, timeout, attempts=4):
+            url = request.full_url
+            asked.append((url, attempts))
+            if url in votes:
+                return Download(url, ET.tostring(votes[url]))
+            if url in lists:
+                return Download(url, lists[url])
+            if "/evslegacy/" in url:
+                raise refused(url, 404)
+            if isinstance(missing, bytes):
+                return Download(url, missing)
+            raise refused(url, missing, UNREADABLE if missing == 500 else b"")
+
+        monkeypatch.setattr("ingest.votes.read_url", read_url)
+        return asked
+
+    return start
 
 
 def fake_senate_fetch(documents: dict[str, ET.Element]):
@@ -373,32 +438,94 @@ def test_member_with_a_vote_cannot_be_deleted(conn):
         conn.execute("DELETE FROM members WHERE bioguide_id = 'T000001'")
 
 
-def test_house_votes_stop_at_the_first_missing_roll_call(monkeypatch, no_waiting):
-    monkeypatch.setattr(
-        "ingest.votes.fetch_xml",
-        fake_fetch({house_url(119, 2, 1): house(1), house_url(119, 2, 2): house(2)}),
+TWO_VOTES = {house_url(119, 2, 1): house(1), house_url(119, 2, 2): house(2)}
+LIST_OF_TWO = {house_list_url(119, 2): house_list_html({1: "24-Mar", 2: "25-Mar"})}
+
+
+def numbers(found) -> list[int]:
+    """The roll numbers of the votes a loader yields."""
+    return [vote["roll_number"] for vote, _ in found]
+
+
+# Until 2026-12-30 a missing roll call came with HTTP 200, then with HTTP 500.
+@pytest.mark.parametrize("missing", [500, 404, MISSING_XML, b"No such vote"])
+def test_house_votes_end_with_the_clerks_list(clerk, missing):
+    clerk(TWO_VOTES, LIST_OF_TWO, missing)
+
+    assert numbers(house_votes(119, 2, 0, date(2026, 3, 27))) == [1, 2]
+
+
+def test_house_votes_start_after_the_last_one_loaded(clerk):
+    asked = clerk(TWO_VOTES, LIST_OF_TWO)
+
+    assert numbers(house_votes(119, 2, 1, date(2026, 3, 27))) == [2]
+    assert house_url(119, 2, 1) not in [url for url, _ in asked]
+
+
+def test_house_with_nothing_new_asks_once_past_its_list(clerk):
+    # That one request finds a vote the list has not caught up with. It is
+    # never tried again, since normally there is no such vote.
+    asked = clerk(TWO_VOTES, LIST_OF_TWO)
+
+    assert numbers(house_votes(119, 2, 2, date(2026, 3, 27))) == []
+    assert asked == [(house_list_url(119, 2), 4), (house_url(119, 2, 3), 1)]
+
+
+def test_house_votes_missing_from_the_list_are_still_loaded(clerk, capsys):
+    votes = TWO_VOTES | {house_url(119, 2, n): house(n) for n in (3, 4)}
+    clerk(votes, LIST_OF_TWO)
+
+    assert numbers(house_votes(119, 2, 0, date(2026, 3, 27))) == [1, 2, 3, 4]
+    assert "House roll call 3 is up but not on the Clerk's list" in (
+        capsys.readouterr().out
     )
 
-    found = [
-        vote["roll_number"]
-        for vote, _ in house_votes(119, 2, after=0, today=date(2026, 3, 27))
-    ]
 
-    assert found == [1, 2]
+def test_house_session_with_no_list_yet_has_no_votes(clerk):
+    clerk({}, {})
+
+    assert numbers(house_votes(120, 1, 0, date(2027, 1, 3))) == []
 
 
-def test_house_votes_start_after_the_last_one_loaded(monkeypatch, no_waiting):
-    monkeypatch.setattr(
-        "ingest.votes.fetch_xml",
-        fake_fetch({house_url(119, 2, 1): house(1), house_url(119, 2, 2): house(2)}),
-    )
+def test_house_votes_posted_before_the_years_first_list_are_loaded(clerk):
+    clerk({house_url(119, 2, 1): house(1)}, {})
 
-    found = [
-        vote["roll_number"]
-        for vote, _ in house_votes(119, 2, after=1, today=date(2026, 3, 27))
-    ]
+    assert numbers(house_votes(119, 2, 0, date(2026, 1, 6))) == [1]
 
-    assert found == [2]
+
+def test_house_list_gone_for_a_session_with_votes_fails_the_run(clerk):
+    clerk(TWO_VOTES, {})
+
+    with pytest.raises(ValueError, match="evslegacy/2026/index.asp lists no votes"):
+        list(house_votes(119, 2, 2, date(2026, 3, 27)))
+
+
+def test_house_list_in_a_new_layout_fails_the_run(clerk):
+    clerk(TWO_VOTES, {house_list_url(119, 2): b"<html><p>Votes</p></html>"})
+
+    with pytest.raises(ValueError, match="evslegacy/2026/index.asp lists no votes"):
+        list(house_votes(119, 2, 2, date(2026, 3, 27)))
+
+
+def test_house_site_failing_on_a_listed_vote_fails_the_run(clerk):
+    # Even on the day of the vote: this is an outage, not a late page.
+    clerk({}, LIST_OF_TWO, missing=503)
+
+    with pytest.raises(urllib.error.HTTPError):
+        list(house_votes(119, 2, 0, date(2026, 3, 25)))
+
+
+def test_house_list_dates_each_vote_in_its_session(clerk):
+    # A session ends by January 3, so January 1 and 2 are in the year after
+    # the one the list is filed under, and January 3 is in that year.
+    days = {1: "03-Jan", 2: "31-Dec", 3: "02-Jan"}
+    clerk({}, {house_list_url(119, 2): house_list_html(days)})
+
+    assert house_list(119, 2) == {
+        1: date(2026, 1, 3),
+        2: date(2026, 12, 31),
+        3: date(2027, 1, 2),
+    }
 
 
 def test_senate_votes_come_oldest_first_and_skip_those_already_loaded(
@@ -406,7 +533,7 @@ def test_senate_votes_come_oldest_first_and_skip_those_already_loaded(
 ):
     documents = {senate_menu_url(119, 2): ET.fromstring(SENATE_MENU_XML)}
     documents |= {senate_url(119, 2, number): senate(number) for number in (1, 2, 3)}
-    monkeypatch.setattr("ingest.votes.fetch_xml", fake_fetch(documents))
+    monkeypatch.setattr("ingest.votes.fetch_xml", fake_senate_fetch(documents))
 
     found = [
         vote["roll_number"]
@@ -418,33 +545,37 @@ def test_senate_votes_come_oldest_first_and_skip_those_already_loaded(
     assert found == [2, 3]
 
 
-# Roll call 2 is missing while 3, held March 25, is up: still being posted
+# Roll call 2, held March 25, is on the list but not posted: still being posted
 # through March 28, and stuck from March 29.
+@pytest.mark.parametrize("missing", [500, MISSING_XML])
 @pytest.mark.parametrize("today", [date(2026, 3, 25), date(2026, 3, 28)])
-def test_house_roll_call_missing_before_a_recent_one_ends_the_run_quietly(
-    monkeypatch, no_waiting, capsys, today
+def test_house_vote_on_the_list_not_posted_yet_ends_the_run_quietly(
+    clerk, capsys, today, missing
 ):
-    monkeypatch.setattr(
-        "ingest.votes.fetch_xml",
-        fake_fetch({house_url(119, 2, 1): house(1), house_url(119, 2, 3): house(3)}),
+    clerk({house_url(119, 2, 1): house(1)}, LIST_OF_TWO, missing)
+
+    assert numbers(house_votes(119, 2, 0, today)) == [1]
+    assert "House roll call 2, held 2026-03-25, is not posted yet" in (
+        capsys.readouterr().out
     )
 
-    found = [vote["roll_number"] for vote, _ in house_votes(119, 2, 0, today)]
 
-    assert found == [1]
-    assert "House roll call 2 is not posted yet" in capsys.readouterr().out
+def test_house_vote_on_the_list_still_not_posted_fails_the_run(clerk):
+    clerk({house_url(119, 2, 1): house(1)}, LIST_OF_TWO)
 
-
-def test_house_roll_call_missing_before_an_older_one_fails_the_run(
-    monkeypatch, no_waiting
-):
-    monkeypatch.setattr(
-        "ingest.votes.fetch_xml",
-        fake_fetch({house_url(119, 2, 1): house(1), house_url(119, 2, 3): house(3)}),
-    )
-
-    with pytest.raises(VoteNotPosted, match="House roll call 2 is still not posted"):
+    with pytest.raises(
+        VoteNotPosted, match="House roll call 2, held 2026-03-25, is still not posted"
+    ):
         list(house_votes(119, 2, 0, date(2026, 3, 29)))
+
+
+def test_house_vote_older_than_the_list_shows_is_dated_by_the_next_one(clerk):
+    # The list shows only the latest votes; roll call 1 was held by March 24.
+    days = {2: "24-Mar", 3: "25-Mar"}
+    clerk({}, {house_list_url(119, 2): house_list_html(days)})
+
+    with pytest.raises(VoteNotPosted, match="House roll call 1, held 2026-03-24"):
+        list(house_votes(119, 2, 0, date(2026, 3, 28)))
 
 
 # Vote 3, held January 7, is on the list but not posted: still being posted
@@ -504,14 +635,9 @@ def test_senate_list_running_into_the_next_january_dates_those_votes_then(
     assert "held 2027-01-02, is not posted yet" in capsys.readouterr().out
 
 
-def test_load_saves_new_votes_and_a_second_run_finds_none(
-    committing_conn, monkeypatch, no_waiting
-):
+def test_load_saves_new_votes_and_a_second_run_finds_none(committing_conn, clerk):
     add_members(committing_conn)
-    monkeypatch.setattr(
-        "ingest.votes.fetch_xml",
-        fake_fetch({house_url(119, 2, 1): house(1), house_url(119, 2, 2): house(2)}),
-    )
+    clerk(TWO_VOTES, LIST_OF_TWO)
 
     first = load(committing_conn, "house", 119, 2)
     second = load(committing_conn, "house", 119, 2)
@@ -613,12 +739,9 @@ def test_recategorize_reports_a_question_with_no_rule(committing_conn):
     assert [v["question"] for v in unknown] == ["On Something New"]
 
 
-def test_load_stops_at_the_limit(committing_conn, monkeypatch, no_waiting):
+def test_load_stops_at_the_limit(committing_conn, clerk):
     add_members(committing_conn)
-    monkeypatch.setattr(
-        "ingest.votes.fetch_xml",
-        fake_fetch({house_url(119, 2, 1): house(1), house_url(119, 2, 2): house(2)}),
-    )
+    clerk(TWO_VOTES, LIST_OF_TWO)
 
     loaded = load(committing_conn, "house", 119, 2, limit=1)
 
@@ -631,7 +754,7 @@ def test_load_reads_senate_votes_from_the_session_list(
     add_members(committing_conn)
     documents = {senate_menu_url(119, 2): ET.fromstring(SENATE_MENU_XML)}
     documents |= {senate_url(119, 2, number): senate(number) for number in (1, 2, 3)}
-    monkeypatch.setattr("ingest.votes.fetch_xml", fake_fetch(documents))
+    monkeypatch.setattr("ingest.votes.fetch_xml", fake_senate_fetch(documents))
 
     loaded = load(committing_conn, "senate", 119, 2)
 
@@ -642,17 +765,16 @@ def test_load_reads_senate_votes_from_the_session_list(
     assert recorded["rows_loaded"] == 3
 
 
-def test_load_reports_a_question_wording_with_no_rule(
-    committing_conn, monkeypatch, no_waiting, capsys
-):
+def test_load_reports_a_question_wording_with_no_rule(committing_conn, clerk, capsys):
     add_members(committing_conn)
     unfamiliar = ET.fromstring(
         HOUSE_XML.replace("<rollcall-num>100<", "<rollcall-num>1<").replace(
             "On Passage", "On Something New"
         )
     )
-    monkeypatch.setattr(
-        "ingest.votes.fetch_xml", fake_fetch({house_url(119, 2, 1): unfamiliar})
+    clerk(
+        {house_url(119, 2, 1): unfamiliar},
+        {house_list_url(119, 2): house_list_html({1: "25-Mar"})},
     )
 
     load(committing_conn, "house", 119, 2)
@@ -668,6 +790,7 @@ def test_load_reports_a_question_wording_with_no_rule(
 def test_addresses_follow_the_congress_and_session():
     assert house_url(119, 2, 7) == "https://clerk.house.gov/evs/2026/roll007.xml"
     assert house_url(120, 1, 7) == "https://clerk.house.gov/evs/2027/roll007.xml"
+    assert house_list_url(120, 1) == "https://clerk.house.gov/evslegacy/2027/index.asp"
     assert senate_url(120, 1, 7).endswith("/vote1201/vote_120_1_00007.xml")
     assert senate_menu_url(120, 1).endswith("/vote_menu_120_1.xml")
 
@@ -683,23 +806,19 @@ def test_senate_session_with_no_list_yet_has_no_votes(monkeypatch, no_waiting):
     assert list(found) == []
 
 
-def test_load_current_checks_the_earlier_session_too(
-    committing_conn, monkeypatch, no_waiting
-):
+def test_load_current_checks_the_earlier_session_too(committing_conn, clerk):
     add_members(committing_conn)
     first_of_the_120th = ET.fromstring(
         HOUSE_XML.replace("<congress>119<", "<congress>120<")
         .replace("<session>2nd<", "<session>1st<")
         .replace("<rollcall-num>100<", "<rollcall-num>1<")
     )
-    monkeypatch.setattr(
-        "ingest.votes.fetch_xml",
-        fake_fetch(
-            {
-                house_url(119, 2, 1): house(1),
-                house_url(120, 1, 1): first_of_the_120th,
-            }
-        ),
+    clerk(
+        {house_url(119, 2, 1): house(1), house_url(120, 1, 1): first_of_the_120th},
+        {
+            house_list_url(119, 2): house_list_html({1: "25-Mar"}),
+            house_list_url(120, 1): house_list_html({1: "05-Jan"}),
+        },
     )
 
     loaded = load_current(committing_conn, "house", date(2027, 1, 5))
