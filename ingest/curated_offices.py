@@ -24,7 +24,9 @@ import argparse
 import json
 import re
 import sys
-from collections.abc import Callable
+from collections import defaultdict
+from collections.abc import Callable, Mapping
+from datetime import date
 from functools import cache
 from importlib.metadata import distribution
 from uuid import UUID
@@ -34,12 +36,12 @@ from psycopg.types.json import Jsonb
 from psycopg.types.multirange import Multirange
 from psycopg.types.range import Range
 from pydantic import ValidationError
-from state_officeholders.models import Holder, StateFile
+from state_officeholders.models import Holder, HoldersFrom, Notice, Office, StateFile
 
 from ingest.db import connect
 from ingest.github_archive import download, latest_commit, read_files
 from ingest.logs import configure_logging
-from ingest.openstates_people import seat_codes
+from ingest.openstates_people import MAP_CODES_SQL, place, seat_codes
 from ingest.runs import record_run
 from ingest.state_legislative_districts import FIRST_DATE
 from ingest.states import FIPS_BY_POSTAL
@@ -282,9 +284,25 @@ VALUES
      %(source_urls)s, %(source)s);
 """
 
+DELETE_NOTICES_SQL = """
+DELETE FROM state_notices AS notice
+USING state_offices AS office
+WHERE notice.office_id = office.id
+  AND office.state_fips = %(state_fips)s;
+"""
+
+INSERT_NOTICE_SQL = """
+INSERT INTO state_notices
+    (office_id, person_id, district_codes, seat_label, about, checked_on,
+     recheck_by, source_urls, source)
+VALUES
+    (%(office_id)s, %(person_id)s, %(district_codes)s, %(seat_label)s, %(about)s,
+     %(checked_on)s, %(recheck_by)s, %(source_urls)s, %(source)s);
+"""
+
 
 def person_uuid(person: str | UUID | None) -> UUID | None:
-    """Return a contact's person as a UUID: Open States writes "ocd-person/<uuid>"."""
+    """Return a contact's or notice's person as a UUID: Open States writes "ocd-person/<uuid>"."""
     if person is None or isinstance(person, UUID):
         return person
     return UUID(person.removeprefix("ocd-person/"))
@@ -302,6 +320,34 @@ def district_codes(district: str | None, districts: str | None) -> list[str] | N
     if districts == "congressional":
         return [district.zfill(2)]
     return [district]
+
+
+def notice_seat(
+    notice: Notice,
+    office: Office,
+    names: Mapping[tuple[str, str], tuple[list[str], str | None]],
+    map_codes: Mapping[str, set[str]],
+) -> tuple[list[str], str | None]:
+    """Return the map codes and seat label a notice's seat is stored under.
+
+    Raises ValueError for a seat that would match nobody, or the wrong
+    person, since a notice nobody sees looks like one that was never needed.
+    The repository's rules check a curated office's district against its
+    holders; only the map can check one that Open States names.
+    """
+    district, chamber = notice.district or "", office.districts or ""
+    if office.holders_from is HoldersFrom.CURATED:
+        return district_codes(district, chamber) or [], None
+    try:
+        codes, seat = place(district, chamber, names, map_codes)
+    except ValueError as error:
+        raise ValueError(f"notice {office.slug}: {error}") from None
+    if not codes:
+        raise ValueError(
+            f"notice {office.slug} district {district!r}: the seat has no district"
+            " on the map, so name the person"
+        )
+    return codes, seat
 
 
 def pinned_commit() -> str:
@@ -364,7 +410,7 @@ def parse(name: str, content: bytes) -> StateFile:
 
 
 def load_state(conn, state_file: StateFile, sha: str) -> int:
-    """Write one state's offices, links, holders, district names and overrides. Returns rows.
+    """Write everything one state's file lists, from offices to notices. Returns rows.
 
     Runs inside the caller's transaction, so the state changes all at once
     or not at all.
@@ -629,6 +675,44 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                 "source": sha,
             }
             cur.execute(INSERT_OVERRIDE_SQL, override_row)
+            written += 1
+
+        # The office tile says these details are out of date. A seat's notice
+        # is stored by its map codes, as its holder is, so whoever holds it
+        # gets the message.
+        cur.execute(DELETE_NOTICES_SQL, {"state_fips": state_fips})
+        map_codes: dict[str, set[str]] = defaultdict(set)
+        if state_file.notices:
+            today = {"state_fips": state_fips, "on_date": date.today()}
+            for chamber, code in cur.execute(MAP_CODES_SQL, today):
+                map_codes[chamber].add(code)
+        noticed = set()
+        for notice in state_file.notices:
+            office = offices[notice.office]
+            codes, seat = None, None
+            if notice.district is not None:
+                codes, seat = notice_seat(notice, office, names, map_codes)
+            person_id = person_uuid(notice.person)
+            about = notice.about.value
+            key = (office.slug, person_id, tuple(codes or ()), seat, about)
+            if key in noticed:
+                raise ValueError(
+                    f"notice {office.slug} district {notice.district!r}: another"
+                    " notice is for the same seat under a different name"
+                )
+            noticed.add(key)
+            notice_row = {
+                "office_id": office_ids[office.slug],
+                "person_id": person_id,
+                "district_codes": codes,
+                "seat_label": seat,
+                "about": about,
+                "checked_on": notice.checked_on,
+                "recheck_by": notice.recheck_by,
+                "source_urls": list(dict.fromkeys(q.url for q in notice.sources)),
+                "source": sha,
+            }
+            cur.execute(INSERT_NOTICE_SQL, notice_row)
             written += 1
     return written
 

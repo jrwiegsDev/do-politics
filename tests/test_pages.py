@@ -20,6 +20,7 @@ from helpers import (
     add_illinois_state_officials,
     add_members,
     add_state_contact,
+    add_state_notice,
     add_state_office,
     add_state_official,
     add_terms,
@@ -2507,6 +2508,37 @@ def test_office_tile_shows_who_they_are_and_how_to_reach_them(client, conn):
     )
     assert "Office: Capitol Building, Springfield IL" in tile
     assert '<a class="back-to-officials" href="#officials-tile">' in tile
+
+
+OUTDATED = (
+    "We know these contact details are out of date. We're working to confirm the"
+    " current ones with official sources. Last checked Dec 1, 2026."
+)
+
+
+def test_office_tile_says_when_contacts_are_known_to_be_out_of_date(client, conn):
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(
+        conn, governor, "Harper Governor", phone="217-555-0100"
+    )
+    assert "out of date" not in office_tile(client, person_id)
+
+    add_state_notice(conn, governor, date(2026, 12, 1))
+    tile = office_tile(client, person_id)
+
+    assert OUTDATED in " ".join(tile.split())
+    # The warning comes before the number someone might call.
+    assert tile.index("out of date") < tile.index("217-555-0100")
+    assert "https://roster.example.gov/members" in tile
+
+
+def test_office_tile_has_no_out_of_date_message_without_contacts(client, conn):
+    # "These contact details" would point at nothing.
+    governor = add_state_office(conn, "governor", "Governor")
+    person_id = add_state_official(conn, governor, "Harper Governor")
+    add_state_notice(conn, governor, date(2026, 12, 1))
+
+    assert "out of date" not in office_tile(client, person_id)
 
 
 def test_office_tile_names_the_state_for_a_statewide_office(client, conn):

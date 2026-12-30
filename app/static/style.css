@@ -1125,14 +1125,21 @@ input[type="search"] {
 }
 
 /* A draft nobody has reviewed yet says so above its text, in a warm color
-   apart from the blue of an approved summary. */
-.unreviewed-notice {
+   apart from the blue of an approved summary. Contact details known to be
+   out of date say so the same way. */
+.unreviewed-notice,
+.outdated-notice {
   margin: 0 0 0.75rem;
   padding: 0.5rem 0.75rem;
   border-left: 4px solid var(--caution);
   border-radius: 0 var(--radius) var(--radius) 0;
   background: var(--caution-bg);
   font-size: 0.9375rem;
+}
+
+/* Under the lines about the person, which have no space of their own below. */
+.outdated-notice {
+  margin-top: 0.75rem;
 }
 
 .generated-label {

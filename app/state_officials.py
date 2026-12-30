@@ -197,6 +197,10 @@ WHERE office.state_fips = %(state_fips)s
 # one, then the office's (for whoever holds it), then the holder's own row
 # from Open States: coalesce() returns its first value that is not NULL.
 #
+# A notice says these contacts are known to be out of date: for this person,
+# for their seat, or for whoever holds the office. contacts_checked_on is NULL
+# without one. An overdue notice still shows, since the detail is still wrong.
+#
 # The first ARRAY(...) subquery names each district the seat covers on
 # today's map (for a seat elected by the state's U.S. House districts, the
 # congressional map); the scalar subquery picks the end of the term covering
@@ -212,7 +216,8 @@ SELECT holder.person_id, holder.name, holder.party, holder.seat_label,
                 holder.contact_form) AS contact_form,
        holder.source_urls AS holder_sources,
        coalesce(for_person.source_urls, '{}') || coalesce(for_office.source_urls, '{}')
-           AS contact_sources,
+           || coalesce(notice.source_urls, '{}') AS contact_sources,
+       notice.checked_on AS contacts_checked_on,
        office.id AS office_id, office.state_fips, office.title, office.category,
        office.ballot, office.selection, office.term_years,
        office.source_urls AS office_sources,
@@ -252,6 +257,20 @@ LEFT JOIN state_contacts AS for_person
 LEFT JOIN state_contacts AS for_office
        ON for_office.office_id = office.id
       AND for_office.person_id IS NULL
+LEFT JOIN LATERAL (
+    SELECT checked_on, source_urls
+    FROM state_notices
+    WHERE office_id = office.id
+      AND about = 'contact'
+      AND (
+          person_id = holder.person_id
+          OR (district_codes = holder.district_codes
+              AND seat_label IS NOT DISTINCT FROM holder.seat_label)
+          OR (person_id IS NULL AND district_codes IS NULL)
+      )
+    ORDER BY checked_on DESC
+    LIMIT 1
+) AS notice ON true
 LEFT JOIN state_photos AS photo ON photo.person_id = holder.person_id
 WHERE holder.person_id = %(person_id)s
   AND holder.terms @> %(on_date)s::date

@@ -187,6 +187,29 @@ def add_state_contact(conn, office_id, person_id=None, **fields) -> None:
     )
 
 
+def add_state_notice(conn, office_id, checked_on, **fields) -> None:
+    """Store a notice that contacts are out of date: a person's, a seat's or the office's."""
+    row = {
+        "person_id": None,
+        "district_codes": None,
+        "seat_label": None,
+        "about": "contact",
+        "recheck_by": checked_on + timedelta(days=30),
+    }
+    row |= fields | {"office_id": office_id, "checked_on": checked_on}
+    conn.execute(
+        """
+        INSERT INTO state_notices
+            (office_id, person_id, district_codes, seat_label, about,
+             checked_on, recheck_by, source_urls, source)
+        VALUES (%(office_id)s, %(person_id)s, %(district_codes)s, %(seat_label)s,
+                %(about)s, %(checked_on)s, %(recheck_by)s,
+                ARRAY['https://roster.example.gov/members'], 'test')
+        """,
+        row,
+    )
+
+
 def add_action_link(conn, office_id, label, url, position=0) -> None:
     """Store an official page where a resident can act on a state office."""
     conn.execute(
