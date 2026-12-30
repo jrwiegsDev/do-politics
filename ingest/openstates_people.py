@@ -27,7 +27,7 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -418,10 +418,31 @@ def people_by_state(files: dict[str, bytes]) -> dict[str, dict[str, bytes]]:
 
 
 def holds_on(role: Role, day: date) -> bool:
-    """Whether the role is held on the day: from its start, until (not on) its end."""
+    """Whether the role is held on the day: from its start through its end.
+
+    Open States writes an end either as the last day served or as the day the
+    next term begins, and nothing in a file says which. Read as the last day,
+    a seat is never shown as empty while its member still holds it; hands_over
+    ends the role a day sooner when the dates show the second meaning.
+    """
     started = role.start_date is None or role.start_date <= day
-    not_ended = role.end_date is None or day < role.end_date
+    not_ended = role.end_date is None or day <= role.end_date
     return started and not_ended
+
+
+def hands_over(
+    role: Role, person: Person, day: date, taken: set[tuple[str, str | None]]
+) -> bool:
+    """Whether a role ending on the day is already over, since the next one starts then.
+
+    Either someone starts in the same seat that day (taken holds each role's
+    type and district), or the person starts another role: a member who moves
+    from the house to the senate is not in both for a day.
+    """
+    if role.end_date != day or role.start_date == day:
+        return False
+    moves = any(other.start_date == day for other in person.roles)
+    return moves or (role.type, role.district) in taken
 
 
 def party_on(person: Person, day: date, state_fips: str) -> str | None:
@@ -566,14 +587,21 @@ def holder_rows(
         if office.category == "legislature"
     }
     rows, problems, skipped = [], [], 0
+    parsed: list[tuple[str, Person]] = []
     for path, content in sorted(people.items()):
         try:
-            person = parse_person(content)
+            parsed.append((path, parse_person(content)))
         except ValueError as error:
             problems.append((None, f"{path}: {error}"))
-            continue
+    taken = {
+        (role.type, role.district)
+        for _, person in parsed
+        for role in person.roles
+        if role.start_date == today
+    }
+    for path, person in parsed:
         for role in person.roles:
-            if not holds_on(role, today):
+            if not holds_on(role, today) or hands_over(role, person, today, taken):
                 continue
             if role.type in LEGISLATIVE_MAPS:
                 office = by_map.get(LEGISLATIVE_MAPS[role.type])
@@ -596,6 +624,10 @@ def holder_rows(
                     # A seat with no district on the map, such as a
                     # nonvoting tribal seat; its note says why.
                     continue
+
+            # A range stops before its upper day, so the last day is inside.
+            last = None if role.end_is_partial else role.end_date
+            until = last + timedelta(days=1) if last else None
 
             sources = [FILE_URL.format(sha=sha, path=path)]
             sources += [link.url for link in person.sources if web_link(link.url)]
@@ -621,15 +653,7 @@ def holder_rows(
                     "took_office_on": None
                     if role.start_is_partial
                     else role.start_date,
-                    "terms": Multirange(
-                        [
-                            Range(
-                                role.start_date,
-                                None if role.end_is_partial else role.end_date,
-                                "[)",
-                            )
-                        ]
-                    ),
+                    "terms": Multirange([Range(role.start_date, until, "[)")]),
                     **contacts(person, office.district_chamber),
                     "image_url": web_link(person.image),
                     "source_urls": sources,

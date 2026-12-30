@@ -200,7 +200,9 @@ WHERE office.state_fips = %(state_fips)s
 # The first ARRAY(...) subquery names each district the seat covers on
 # today's map (for a seat elected by the state's U.S. House districts, the
 # congressional map); the scalar subquery picks the end of the term covering
-# today.
+# today. A range stops before its upper day. For a curated holder that is the
+# day the next term begins, shown as it is; for one from Open States it is the
+# day after the last, so a day comes off to give Open States' own date.
 FIND_STATE_OFFICIAL_SQL = """
 SELECT holder.person_id, holder.name, holder.party, holder.seat_label,
        holder.took_office_on, holder.next_election, holder.next_election_kind,
@@ -224,7 +226,7 @@ SELECT holder.person_id, holder.name, holder.party, holder.seat_label,
        photo.notice_email AS photo_notice_email,
        coalesce(photo.no_alterations, false) AS photo_whole,
        (
-           SELECT upper(term)
+           SELECT upper(term) - CASE holder.source WHEN 'openstates' THEN 1 ELSE 0 END
            FROM unnest(holder.terms) AS term
            WHERE term @> %(on_date)s::date
        ) AS term_ends_on,
