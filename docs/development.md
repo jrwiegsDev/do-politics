@@ -79,6 +79,25 @@ To refresh the screenshot at the top of the [README](../README.md), run `uv run 
 
 To stop the database, run `docker compose down`. Data is kept in a named volume. To delete the data as well, run `docker compose down -v`.
 
+## Keeping the local database up to date
+
+The nightly jobs on Render write only to the live database, on purpose: nothing done on a laptop can touch the site. So a local database is only as fresh as its last load, and falls behind a little every day. That never affects the tests, which build their own data, or reviews, which happen in the live database. It does affect what the site shows at `http://127.0.0.1:8000/`.
+
+For whoever has access to the Render service (the Render CLI logged in, and an SSH key as in [docs/operations.md](operations.md)), this compares the two, table by table:
+
+```
+uv run --env-file .env python -m scripts.refresh_local
+```
+
+Adding `--apply` copies the live tables over the local ones. On 2026-12-30 it downloaded 28 MB and took 46 seconds.
+
+- **What is copied:** everything but the maps and photos, which are five sixths of the database and rarely change, and each database's own records (load history, visit counts). If photos are behind, the loaders in `ingest/` bring them up to date.
+- **Why a copy, not the loaders:** loading every bill again takes hours, and the summaries can't be loaded at all: they were written by Claude, at a cost, and approved by hand.
+- **Why it is safe:** it only reads the live database, and writes only inside the Docker container. The tables are replaced in one transaction, so a failure leaves the local data as it was. It stops if the two databases are at different migrations, or if the download passes 100 MB.
+- **What is lost:** rows that exist only in the local copies of those tables, such as test drafts.
+
+Copying live data is reasonable here because it is all public record. A database holding private data should not be copied to a laptop; the usual answers are made-up sample data, or a copy with the private parts removed.
+
 ## Schema migrations
 
 The schema is managed with [Alembic](https://alembic.sqlalchemy.org/). Each change is a numbered file in `migrations/versions/`, written as plain SQL. Alembic records the latest revision applied in an `alembic_version` table and runs only the files after it, so the same command builds an empty database or brings an existing one up to date:
