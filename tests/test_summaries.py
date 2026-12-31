@@ -574,6 +574,8 @@ def test_the_nightly_summary_jobs_send_what_fits():
     for command in commands:
         assert "--budget " in command
         assert command.endswith("--fit-budget")
+        # The budget is the only cap: a fixed count would leave bills waiting.
+        assert "--limit" not in command
 
 
 @pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"])

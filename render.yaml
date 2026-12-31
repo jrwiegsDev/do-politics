@@ -115,10 +115,10 @@ projects:
               - fromGroup: congress-api
 
           # Plain-language drafts for bills that have none yet, or whose CRS
-          # summary moved to a newer stage, daily, after the bills. At most 20
-          # a night, within $5 of worst-case cost; what doesn't fit waits for
-          # the next night. They show on the site marked "Not yet reviewed by
-          # human eyes".
+          # summary moved to a newer stage, daily, after the bills. As many as
+          # fit within $5 of worst-case cost, about 100 a night; what doesn't
+          # fit waits for the next night. They show on the site marked "Not
+          # yet reviewed by human eyes".
           - type: cron
             name: draft-new-summaries
             runtime: python
@@ -127,7 +127,7 @@ projects:
             autoDeployTrigger: checksPass
             schedule: "15 10 * * *"
             buildCommand: uv sync --frozen --no-dev
-            startCommand: uv run --no-sync python -m ingest.summaries sample --new-only --limit 20 --budget 5 --fit-budget
+            startCommand: uv run --no-sync python -m ingest.summaries sample --new-only --budget 5 --fit-budget
             envVars:
               - key: DATABASE_URL
                 fromDatabase:

@@ -89,7 +89,7 @@ The API key is read from `ANTHROPIC_API_KEY` in `.env`. Only these commands send
 uv run --env-file .env python -m ingest.summaries estimate --limit 10
 uv run --env-file .env python -m ingest.summaries sample --bill 119/hr/498
 uv run --env-file .env python -m ingest.summaries submit --budget 6
-uv run --env-file .env python -m ingest.summaries sample --new-only --limit 20 --budget 5 --fit-budget
+uv run --env-file .env python -m ingest.summaries sample --new-only --budget 5 --fit-budget
 uv run --env-file .env python -m ingest.summaries collect msgbatch_...
 uv run --env-file .env python -m ingest.summaries review
 uv run --env-file .env python -m ingest.summaries review --previous
