@@ -8,7 +8,7 @@ Usage:
     uv run --env-file .env python -m ingest.summaries estimate --limit 10
     uv run --env-file .env python -m ingest.summaries sample --bill 119/hr/1
     uv run --env-file .env python -m ingest.summaries submit --budget 6
-    uv run --env-file .env python -m ingest.summaries sample --new-only --limit 20 --budget 5 --fit-budget
+    uv run --env-file .env python -m ingest.summaries sample --new-only --budget 5 --fit-budget
     uv run --env-file .env python -m ingest.summaries collect msgbatch_...
     uv run --env-file .env python -m ingest.summaries revise --budget 5 --fit-budget
     uv run --env-file .env python -m ingest.summaries review --previous
