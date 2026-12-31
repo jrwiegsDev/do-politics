@@ -6,6 +6,7 @@ senate and house maps in the test database; people are made-up Open States
 files.
 """
 
+import contextlib
 import io
 import tarfile
 from datetime import date
@@ -13,7 +14,7 @@ from datetime import date
 import pytest
 from helpers import last_run
 
-from app.state_officials import find_state_official
+from app.state_officials import find_state_official, find_state_officials
 from ingest import curated_offices, openstates_people
 from ingest.openstates_people import ContactOffice, Link, Party, Person, Role
 
@@ -1556,3 +1557,218 @@ def test_a_sharp_drop_holds_back_only_that_chamber(illinois_offices):
     senate = [row[2] for row in holders(conn) if row[0] == "state-senate"]
     assert len(house) == 7
     assert senate == ["Sky Newsenator"]
+
+
+# Changes that take effect tomorrow: the load stores them a day ahead, so the
+# site shows them from midnight in Washington, before the next load runs (#147).
+
+EVE = date(2026, 12, 31)
+NEW_YEAR = date(2027, 1, 1)
+JAN_2 = date(2027, 1, 2)
+
+
+def house(conn, day: date) -> list[str]:
+    """Who the site shows in the state House on the day."""
+    return [name for slug, name in serving(conn, day) if slug == "state-house"]
+
+
+def load_on(conn, day: date, **files: bytes) -> None:
+    """Run the nightly load on the day, with these files beside the usual ones."""
+    assert openstates_people.load(conn, ALL | people(**files), SHA, day) == []
+
+
+def test_an_override_that_starts_tomorrow_takes_the_seat_at_midnight(
+    committing_conn, capsys
+):
+    with_overrides(committing_conn, holder_override(since="2027-01-01"))
+
+    load_on(committing_conn, EVE)
+
+    assert house(committing_conn, EVE) == ["Riley Rep"]
+    assert house(committing_conn, NEW_YEAR) == ["Nia Newrep"]
+    assert find_state_official(committing_conn, NEW_REP_ID, EVE) is None
+    tile = find_state_official(committing_conn, NEW_REP_ID, NEW_YEAR)
+    assert tile is not None
+    assert tile["took_office_on"] == NEW_YEAR
+    # The run counts who serves on its own day, and names the change apart.
+    assert last_run(committing_conn)["rows_loaded"] == 3
+    out = capsys.readouterr().out
+    assert "IL: new holders starting tomorrow (2027-01-01): 1" in out
+
+
+def test_the_next_nights_load_leaves_a_seat_stored_early_as_it_would_have_been(
+    committing_conn,
+):
+    with_overrides(committing_conn, holder_override(since="2027-01-01"))
+    load_on(committing_conn, NEW_YEAR)
+    without = holders(committing_conn), terms_by_office(committing_conn)
+    committing_conn.execute("DELETE FROM state_officials WHERE source = 'openstates'")
+
+    load_on(committing_conn, EVE)
+    load_on(committing_conn, NEW_YEAR)
+
+    assert (holders(committing_conn), terms_by_office(committing_conn)) == without
+
+
+def test_a_vacancy_that_starts_tomorrow_empties_the_seat_at_midnight(committing_conn):
+    with_overrides(committing_conn, vacant_override(since="2027-01-01"))
+
+    load_on(committing_conn, EVE, neighbor=NEIGHBOR)
+
+    assert house(committing_conn, EVE) == ["Noel Neighbor", "Riley Rep"]
+    assert house(committing_conn, NEW_YEAR) == ["Noel Neighbor"]
+    found = find_state_officials(
+        committing_conn, "17", [{"chamber": "lower", "code": "007", "name": "7"}], NEW_YEAR
+    )  # fmt: skip
+    assert found is not None
+    assert [(seat["name"], seat["vacant"]) for seat in found["legislature"]] == [
+        (None, True)
+    ]
+
+
+def test_an_override_that_ends_tomorrow_gives_the_seat_back_at_midnight(
+    committing_conn,
+):
+    override = holder_override(since="2026-12-01", until="2027-01-01")
+    with_overrides(committing_conn, override)
+
+    load_on(committing_conn, EVE)
+
+    # Riley has held the seat in Open States since 2023, but shows only once
+    # the override is over.
+    assert house(committing_conn, EVE) == ["Nia Newrep"]
+    assert house(committing_conn, NEW_YEAR) == ["Riley Rep"]
+
+
+@pytest.mark.parametrize("end", [None, "2027-01-02"])
+def test_a_successor_open_states_starts_tomorrow_takes_the_seat_at_midnight(
+    illinois_offices, end
+):
+    # Nine Michigan senators on January 2, 2027.
+    leaving = person(REP_ID, "Riley Rep", "lower", "7", end=end)
+    successor = person(NEW_REP_ID, "Nia Newrep", "lower", "7", start="2027-01-02")
+
+    load_on(illinois_offices, NEW_YEAR, rep=leaving, successor=successor)
+
+    assert house(illinois_offices, NEW_YEAR) == ["Riley Rep"]
+    assert house(illinois_offices, JAN_2) == ["Nia Newrep"]
+
+
+def test_a_month_alone_ends_a_term_only_when_a_successor_confirms_the_day(
+    illinois_offices,
+):
+    leaving = person(REP_ID, "Riley Rep", "lower", "7", end="2026-12")
+    successor = person(NEW_REP_ID, "Nia Newrep", "lower", "7", start="2027-01-01")
+
+    load_on(illinois_offices, EVE, rep=leaving, successor=successor)
+
+    assert house(illinois_offices, EVE) == ["Riley Rep"]
+    assert house(illinois_offices, NEW_YEAR) == ["Nia Newrep"]
+
+
+def test_a_member_who_changes_chamber_tomorrow_is_in_one_of_them_each_day(
+    committing_conn,
+):
+    with_overrides(
+        committing_conn,
+        holder_override(
+            office="state-senate", district="13", person_id=REP_ID,
+            name="Riley Rep", since="2027-01-01",
+        ),
+        holder_override(since="2027-01-01"),
+    )  # fmt: skip
+
+    load_on(committing_conn, EVE)
+
+    assert serving(committing_conn, EVE) == [
+        ("state-house", "Riley Rep"), ("state-senate", "Sam Senator"),
+    ]  # fmt: skip
+    assert serving(committing_conn, NEW_YEAR) == [
+        ("state-house", "Nia Newrep"), ("state-senate", "Riley Rep"),
+    ]  # fmt: skip
+
+
+def test_a_member_whose_new_term_is_an_override_keeps_the_seat_overnight(
+    committing_conn,
+):
+    # Open States ends the old term and doesn't list the new one yet.
+    again = holder_override(person_id=REP_ID, name="Riley Rep", since="2027-01-01")
+    with_overrides(committing_conn, again)
+    ending = person(REP_ID, "Riley Rep", "lower", "7", end="2026-12-31")
+
+    load_on(committing_conn, EVE, rep=ending)
+
+    assert house(committing_conn, EVE) == ["Riley Rep"]
+    assert house(committing_conn, NEW_YEAR) == ["Riley Rep"]
+
+
+def test_a_member_who_changes_district_tomorrow_waits_for_the_next_load(
+    committing_conn, capsys
+):
+    # One row holds one seat, so the new district can't be stored beside the
+    # old. The old one still ends on time, and the next load fills the new one.
+    moves = holder_override(
+        person_id=REP_ID, name="Riley Rep", district="8", since="2027-01-01"
+    )
+    with_overrides(committing_conn, moves, holder_override(since="2027-01-01"))
+
+    load_on(committing_conn, EVE)
+
+    assert house(committing_conn, EVE) == ["Riley Rep"]
+    assert house(committing_conn, NEW_YEAR) == ["Nia Newrep"]
+    assert (
+        "IL: Riley Rep changes seats in state-house tomorrow (2027-01-01); the new"
+        " seat shows them after the next load"
+    ) in capsys.readouterr().out
+    load_on(committing_conn, NEW_YEAR)
+    assert house(committing_conn, NEW_YEAR) == ["Nia Newrep", "Riley Rep"]
+
+
+def test_a_problem_that_starts_tomorrow_is_named_and_changes_nothing_today(
+    illinois_offices, capsys
+):
+    # Two people start in one seat tomorrow, and nothing says which is right.
+    # Tomorrow's load will fail on it; today's says so and stores today.
+    files = {
+        "nia": person(NEW_REP_ID, "Nia Newrep", "lower", "7", start="2027-01-01"),
+        "robin": person(SECOND_REP_ID, "Robin Rep", "lower", "7", start="2027-01-01"),
+    }
+
+    load_on(illinois_offices, EVE, **files)
+
+    assert house(illinois_offices, NEW_YEAR) == ["Riley Rep"]
+    assert (
+        "IL: starting tomorrow (2027-01-01), state-house district '7': 3 holders for"
+        " 1 seats (Nia Newrep, Riley Rep, Robin Rep)"
+    ) in capsys.readouterr().out
+
+
+def test_an_office_held_back_today_keeps_its_holders_tomorrow_too(illinois_offices):
+    load_on(illinois_offices, date(2026, 12, 30))
+    before = terms_by_office(illinois_offices)
+    files = {
+        "second": person(SECOND_REP_ID, "Robin Rep", "lower", "7"),
+        "nia": person(NEW_REP_ID, "Nia Newrep", "lower", "7", start="2027-01-01"),
+    }
+
+    failed = openstates_people.load(illinois_offices, ALL | people(**files), SHA, EVE)
+
+    assert failed == ["IL"]
+    assert terms_by_office(illinois_offices) == before
+
+
+def test_a_hand_run_in_the_evening_loads_washingtons_day(monkeypatch):
+    # Render's clock is on UTC, already tomorrow from 6 p.m. Central.
+    days = []
+    monkeypatch.setattr(openstates_people, "latest_commit", lambda repo: SHA)
+    monkeypatch.setattr(openstates_people, "download", lambda *args: b"")
+    monkeypatch.setattr(openstates_people, "person_files", lambda archive: {})
+    monkeypatch.setattr(openstates_people, "connect", contextlib.nullcontext)
+    monkeypatch.setattr(openstates_people, "today_in_washington", lambda: EVE)
+    monkeypatch.setattr(
+        openstates_people, "load", lambda conn, files, sha, today: days.append(today)
+    )
+
+    openstates_people.main()
+
+    assert days == [EVE]
