@@ -13,6 +13,10 @@ role in its legislature seat, leaving the seat vacant or giving it to the
 person named. A seated person's row is written here like any other, with
 the official roster as its source.
 
+Each load also works out tomorrow's rows and stores the seats that change
+hands then (with_tomorrow). The site checks terms when a page loads, so such
+a seat changes at midnight in Washington, not hours later at the next load.
+
 Each state loads in its own transaction. A district that matches no map
 district, or an Open States office that Open States lists nobody for, fails
 that state: it keeps the rows it had, and the other states still load.
@@ -25,7 +29,7 @@ import calendar
 import re
 import sys
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Annotated, Any
@@ -43,6 +47,7 @@ from pydantic import (
     model_validator,
 )
 
+from ingest.congress import today_in_washington
 from ingest.db import connect
 from ingest.github_archive import download, latest_commit, read_files
 from ingest.logs import configure_logging
@@ -270,9 +275,7 @@ WHERE source = 'curated'
   AND terms @> %(on_date)s::date;
 """
 
-# Overrides in force on the load day. One applies from the first nightly
-# load on or after its first day, and stops at the first load on or after
-# its until.
+# Overrides in force on a day.
 OVERRIDES_SQL = """
 SELECT override.office_id, override.district, override.kind,
        lower(override.applies) AS since, upper(override.applies) AS until,
@@ -557,9 +560,23 @@ def place(
     return codes, seat
 
 
+def parse_people(
+    people: dict[str, bytes],
+) -> tuple[list[tuple[str, Person]], list[str]]:
+    """Read one state's files. Returns each path and person, and what can't be read."""
+    parsed: list[tuple[str, Person]] = []
+    unreadable: list[str] = []
+    for path, content in sorted(people.items()):
+        try:
+            parsed.append((path, parse_person(content)))
+        except ValueError as error:
+            unreadable.append(f"{path}: {error}")
+    return parsed, unreadable
+
+
 def holder_rows(
     state_fips: str,
-    people: dict[str, bytes],
+    parsed: list[tuple[str, Person]],
     offices: list[Office],
     names: Mapping[tuple[str, str], tuple[list[str], str | None]],
     map_codes: Mapping[str, set[str]],
@@ -567,8 +584,12 @@ def holder_rows(
     today: date,
     curated_today: frozenset[UUID] = frozenset(),
     overrides: list[Override] | None = None,
+    unreadable: Iterable[str] = (),
 ) -> tuple[list[dict], int, list[str], list[tuple[str, str]]]:
-    """Work out one state's rows, without touching the database.
+    """Work out one state's rows for a day, without touching the database.
+
+    today is the day the rows are for: the load day, or the one after it.
+    unreadable names the files parse_people() couldn't read.
 
     Returns the rows, how many current roles had no office here, notes on
     overrides Open States may have moved past and on seats it lists twice
@@ -587,12 +608,7 @@ def holder_rows(
         if office.category == "legislature"
     }
     rows, problems, skipped = [], [], 0
-    parsed: list[tuple[str, Person]] = []
-    for path, content in sorted(people.items()):
-        try:
-            parsed.append((path, parse_person(content)))
-        except ValueError as error:
-            problems.append((None, f"{path}: {error}"))
+    problems += [(None, message) for message in unreadable]
     taken = {
         (role.type, role.district)
         for _, person in parsed
@@ -654,6 +670,8 @@ def holder_rows(
                     if role.start_is_partial
                     else role.start_date,
                     "terms": Multirange([Range(role.start_date, until, "[)")]),
+                    # The day is a guess: the last one of a month or a year.
+                    "may_end_today": role.end_is_partial and role.end_date == today,
                     **contacts(person, office.district_chamber),
                     "image_url": web_link(person.image),
                     "source_urls": sources,
@@ -927,6 +945,72 @@ def sharp_drops(
     ]
 
 
+def starting(row: dict, day: date) -> dict:
+    """The row, with its term starting on the day or later."""
+    [term] = row["terms"]
+    first = day if term.lower is None else max(term.lower, day)
+    return row | {"terms": Multirange([Range(first, term.upper, "[)")])}
+
+
+def ending(row: dict, day: date) -> dict:
+    """The row, with its term over by the day."""
+    [term] = row["terms"]
+    until = day if term.upper is None else min(term.upper, day)
+    return row | {"terms": Multirange([Range(term.lower, until, "[)")])}
+
+
+def with_tomorrow(
+    rows: list[dict], coming: list[dict], tomorrow: date, held: set[str]
+) -> tuple[list[dict], int, list[str]]:
+    """Add tomorrow's changes to today's rows, each starting or ending tomorrow.
+
+    rows and coming are holder_rows() for the two days. Someone only in rows
+    leaves tomorrow, someone only in coming arrives, and someone in both
+    serves on both days. An office in held (its slug) had a problem on either
+    day, so its rows stay as they are today. The table has one row for a
+    person in an office, so someone who changes seats within an office only
+    leaves the old one here; the next load gives them the new one. The tile
+    prints an end, so one known only to the month or year is not stored
+    unless a successor's first day confirms it.
+
+    Returns the rows, how many people arrive, and a note for each person
+    whose new seat has to wait.
+    """
+    arriving = {
+        (row["person_id"], row["office_id"]): row
+        for row in coming
+        if row["office_slug"] not in held
+    }
+
+    def seat(row: dict) -> tuple:
+        return row["office_id"], row["district_codes"], row["seat_label"]
+
+    taken = [seat(row) for row in arriving.values()]
+    result: list[dict] = []
+    notes: list[str] = []
+    for row in rows:
+        if row["office_slug"] in held:
+            result.append(row)
+            continue
+        later = arriving.pop((row["person_id"], row["office_id"]), None)
+        if later is None:
+            unsure = row.get("may_end_today") and seat(row) not in taken
+            result.append(row if unsure else ending(row, tomorrow))
+        elif seat(later) != seat(row):
+            result.append(ending(row, tomorrow))
+            notes.append(
+                f"{row['name']} changes seats in {row['office_slug']} tomorrow"
+                f" ({tomorrow}); the new seat shows them after the next load"
+            )
+        else:
+            # The same seat on both days, such as a new term an override
+            # gives. Postgres joins ranges that touch or overlap.
+            terms = Multirange([*row["terms"], *later["terms"]])
+            result.append(row | {"terms": terms})
+    result += [starting(row, tomorrow) for row in arriving.values()]
+    return result, len(arriving), notes
+
+
 def load_state(
     conn,
     state_fips: str,
@@ -935,7 +1019,11 @@ def load_state(
     today: date,
     run: Run | None = None,
 ) -> int:
-    """Write one state's Open States holders. Returns rows written.
+    """Write one state's Open States holders. Returns how many serve today.
+
+    Seats that change hands tomorrow are stored too, starting tomorrow. A
+    problem only tomorrow has is printed, not raised: today is right, and
+    tomorrow's load raises it if it is still there.
 
     Runs inside the caller's transaction. An office with a problem keeps the
     holders it had and the rest of the state is written; with run given,
@@ -952,33 +1040,32 @@ def load_state(
                 DISTRICT_NAMES_SQL, {"state_fips": state_fips}
             )
         }
-        map_codes: dict[str, set[str]] = defaultdict(set)
-        for chamber, code in cur.execute(
-            MAP_CODES_SQL, {"state_fips": state_fips, "on_date": today}
-        ):
-            map_codes[chamber].add(code)
+        parsed, unreadable = parse_people(people)
 
-        curated_today = frozenset(
-            person_id
-            for (person_id,) in cur.execute(CURATED_TODAY_SQL, {"on_date": today})
-        )
-        overrides = [
-            Override(*row)
-            for row in cur.execute(
-                OVERRIDES_SQL, {"state_fips": state_fips, "on_date": today}
+        def rows_on(day: date) -> tuple[list[dict], int, list[str], list]:
+            """holder_rows() with the map, curated people and overrides of the day."""
+            on_day = {"state_fips": state_fips, "on_date": day}
+            map_codes: dict[str, set[str]] = defaultdict(set)
+            for chamber, code in cur.execute(MAP_CODES_SQL, on_day):
+                map_codes[chamber].add(code)
+            curated = frozenset(
+                person_id for (person_id,) in cur.execute(CURATED_TODAY_SQL, on_day)
             )
-        ]
-        rows, skipped, notes, problems = holder_rows(
-            state_fips,
-            people,
-            offices,
-            names,
-            map_codes,
-            sha,
-            today,
-            curated_today,
-            overrides,
-        )
+            overrides = [Override(*row) for row in cur.execute(OVERRIDES_SQL, on_day)]
+            return holder_rows(
+                state_fips,
+                parsed,
+                offices,
+                names,
+                map_codes,
+                sha,
+                day,
+                curated,
+                overrides,
+                unreadable,
+            )
+
+        rows, skipped, notes, problems = rows_on(today)
         stored = dict(
             cur.execute(
                 STORED_HOLDERS_SQL, {"state_fips": state_fips, "on_date": today}
@@ -994,6 +1081,24 @@ def load_state(
         held |= {slug for slug, _ in drops}
         rows = [row for row in rows if row["office_slug"] not in held]
         held_office_ids = [office.id for office in offices if office.slug in held]
+        serving = len(rows)
+
+        tomorrow = today + timedelta(days=1)
+        try:
+            coming, _, later_notes, later_problems = rows_on(tomorrow)
+        except ValueError as error:
+            coming, later_notes, later_problems = rows, [], []
+            notes.append(f"starting tomorrow ({tomorrow}), {error}")
+        notes += [
+            f"starting tomorrow ({tomorrow}), {note}"
+            for note in [*later_notes, *(message for _, message in later_problems)]
+            if note not in notes and note not in {message for _, message in problems}
+        ]
+        rows, arriving, waiting = with_tomorrow(
+            rows, coming, tomorrow, held | {slug for slug, _ in later_problems}
+        )
+        notes += waiting
+
         kept_ids = [cur.execute(UPSERT_HOLDER_SQL, row).fetchone()[0] for row in rows]
         cur.execute(
             DELETE_MISSING_HOLDERS_SQL,
@@ -1018,20 +1123,25 @@ def load_state(
         print(
             f"{POSTAL_BY_FIPS[state_fips]}: skipped roles with no office here: {skipped}"
         )
+    if arriving:
+        print(
+            f"{POSTAL_BY_FIPS[state_fips]}: new holders starting tomorrow"
+            f" ({tomorrow}): {arriving}"
+        )
     for note in notes:
         print(f"{POSTAL_BY_FIPS[state_fips]}: {note}")
     if problems:
         # The rest of the state is saved, and the run is still recorded as
         # failed, so the nightly job fails and someone looks.
         if run is not None:
-            run.rows_loaded = len(rows)
+            run.rows_loaded = serving
             run.commit(conn)
         held_back = sorted({slug for slug, _ in problems})
         raise ValueError(
             f"kept the stored holders of {', '.join(held_back)} and loaded the rest: "
             + "; ".join(dict.fromkeys(message for _, message in problems))
         )
-    return len(rows)
+    return serving
 
 
 def load(conn, files: dict[str, bytes], sha: str, today: date) -> list[str]:
@@ -1067,7 +1177,7 @@ def main() -> None:
     files = person_files(download(REPO, sha, MAX_BYTES))
     print(f"{len(files)} person files at {REPO}@{sha[:12]}")
     with connect() as conn:
-        failed = load(conn, files, sha, date.today())
+        failed = load(conn, files, sha, today_in_washington())
     if failed:
         sys.exit(f"{len(failed)} states failed: {', '.join(failed)}")
 
