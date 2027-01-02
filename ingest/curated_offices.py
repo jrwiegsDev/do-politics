@@ -274,14 +274,14 @@ WHERE override.office_id = office.id
 
 INSERT_OVERRIDE_SQL = """
 INSERT INTO state_openstates_overrides
-    (office_id, district, district_codes, seat_label, kind, applies, person_id,
-     name, party, phone, office_address, email, website, contact_form,
-     source_urls, source)
+    (office_id, district, district_codes, seat_label, kind, applies, replaces,
+     person_id, name, party, phone, office_address, email, website,
+     contact_form, source_urls, source)
 VALUES
     (%(office_id)s, %(district)s, %(district_codes)s, %(seat_label)s, %(kind)s,
-     daterange(%(since)s, %(until)s), %(person_id)s, %(name)s, %(party)s,
-     %(phone)s, %(office_address)s, %(email)s, %(website)s, %(contact_form)s,
-     %(source_urls)s, %(source)s);
+     daterange(%(since)s, %(until)s), %(replaces)s, %(person_id)s, %(name)s,
+     %(party)s, %(phone)s, %(office_address)s, %(email)s, %(website)s,
+     %(contact_form)s, %(source_urls)s, %(source)s);
 """
 
 DELETE_NOTICES_SQL = """
@@ -662,6 +662,7 @@ def load_state(conn, state_file: StateFile, sha: str) -> int:
                 "kind": override.kind.value,
                 "since": override.since,
                 "until": override.until,
+                "replaces": override.replaces,
                 "person_id": person.id if person else None,
                 "name": person.name if person else None,
                 "party": person.party if person else None,

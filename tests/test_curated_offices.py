@@ -11,6 +11,7 @@ import tarfile
 from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -371,7 +372,7 @@ def overrides(conn):
         SELECT o.slug, v.district, v.district_codes, v.seat_label, v.kind,
                lower(v.applies), upper(v.applies), v.person_id::text, v.name,
                v.party, v.phone, v.office_address, v.email, v.website,
-               v.contact_form, v.source_urls, v.source
+               v.contact_form, v.replaces::text, v.source_urls, v.source
         FROM state_openstates_overrides AS v
         JOIN state_offices AS o ON o.id = v.office_id
         ORDER BY v.district
@@ -393,13 +394,13 @@ def test_a_states_openstates_overrides_are_stored_with_their_seats(committing_co
         # A listed district name gives its codes and seat; a vacant seat
         # names nobody, and until is the first day it no longer applies.
         ("state-house", "10A", ["010"], "Seat A", "vacant", date(2026, 12, 7),
-         date(2027, 2, 1), None, None, None, None, None, None, None, None,
+         date(2027, 2, 1), None, None, None, None, None, None, None, None, None,
          ["https://example.gov/roster"], SHA),
         # A district Open States writes as a number is padded to the map's
         # code; a page quoted twice is cited once.
         ("state-house", "7", ["007"], None, "holder", date(2026, 12, 7), None,
          NEW_REP_ID, "Nia Newrep", "Democratic", "217-555-0107",
-         "Capitol, Springfield", None, None, None,
+         "Capitol, Springfield", None, None, None, None,
          ["https://example.gov/roster", "https://example.gov/journal"], SHA),
     ]  # fmt: skip
 
@@ -416,6 +417,32 @@ def test_overrides_are_replaced_on_each_load(committing_conn):
     curated_offices.load(committing_conn, {"il.yaml": without.encode()}, SHA)
 
     assert overrides(committing_conn) == []
+
+
+def test_an_override_keeps_whose_seat_it_is_in_a_district_with_several(
+    committing_conn,
+):
+    left = ["7c6b5a49-3827-4161-8f9e-0d1c2b3a4958", str(uuid4())]
+    seats = HOUSE.replace(
+        "    districts: lower\n",
+        "    districts: lower\n    seats_by_district:\n      '7': 2\n",
+    )
+    text = illinois(offices=(GOVERNOR, seats), holders=()) + "openstates_overrides:\n"
+    for person_id in left:
+        text += (
+            "  - office: state-house\n    district: '7'\n    kind: vacant\n"
+            f"    since: 2026-12-07\n    replaces: {person_id}\n"
+            "    sources:\n      - url: https://example.gov/roster\n"
+            "        quote: 'District 7: Vacant'\n        read_on: 2026-12-07\n"
+        )
+
+    failed = curated_offices.load(committing_conn, {"il.yaml": text.encode()}, SHA)
+
+    assert failed == []
+    stored = committing_conn.execute(
+        "SELECT replaces::text FROM state_openstates_overrides ORDER BY id"
+    ).fetchall()
+    assert [person_id for (person_id,) in stored] == left
 
 
 def test_a_vacant_override_can_name_nobody(conn):

@@ -1114,6 +1114,7 @@ def holder_override(
     name="Nia Newrep",
     since="2026-12-01",
     until=None,
+    replaces=None,
 ) -> str:
     """One holder override, as state-officeholders writes it."""
     text = (
@@ -1122,6 +1123,8 @@ def holder_override(
     )
     if until is not None:
         text += f"    until: {until}\n"
+    if replaces is not None:
+        text += f"    replaces: {replaces}\n"
     return text + (
         f"    person:\n      id: {person_id}\n      name: {name}\n"
         "      party: Democratic\n"
@@ -1133,7 +1136,7 @@ def holder_override(
 
 
 def vacant_override(
-    office="state-house", district="7", since="2026-12-01", until=None
+    office="state-house", district="7", since="2026-12-01", until=None, replaces=None
 ) -> str:
     """One vacant override, as state-officeholders writes it."""
     text = (
@@ -1142,6 +1145,8 @@ def vacant_override(
     )
     if until is not None:
         text += f"    until: {until}\n"
+    if replaces is not None:
+        text += f"    replaces: {replaces}\n"
     return text + (
         "    sources:\n      - url: https://example.gov/roster\n"
         f"        quote: 'District {district}: Vacant'\n        read_on: 2026-12-02\n"
@@ -1242,7 +1247,8 @@ def test_a_person_seated_elsewhere_still_listed_in_their_old_seat_fails_the_stat
     assert failed == ["IL"]
     assert (
         "Riley Rep: an override seats them in state-senate district '13', but Open"
-        " States still lists them in state-house district '7', which has no override"
+        " States still lists them in state-house district '7', where no override"
+        " replaces them"
     ) in last_run(committing_conn)["error"]
     assert holders(committing_conn) == before
 
@@ -1485,6 +1491,149 @@ def test_an_override_for_a_seat_open_states_still_lags_on_is_not_named(
     openstates_people.load(committing_conn, ALL | people(neighbor=NEIGHBOR), SHA, TODAY)
 
     assert "out of date" not in capsys.readouterr().out
+
+
+# replaces: in a district with several seats, an override can name the one
+# person whose role is over, and the district's other members stay.
+
+TWO_SEATS = ILLINOIS.replace(
+    "    districts: lower\n",
+    "    districts: lower\n    seats_by_district:\n      '7': 2\n",
+)
+ROBIN = person(SECOND_REP_ID, "Robin Rep", "lower", "7")
+
+
+def two_seat_house(conn, *overrides: str, **listed: bytes) -> list[str]:
+    """Load a House district 7 with two seats, where Open States lists Riley,
+    Robin and anyone in listed. Returns who the House has then."""
+    text = TWO_SEATS + "openstates_overrides:\n" + "".join(overrides)
+    assert curated_offices.load(conn, {"il.yaml": text.encode()}, CURATED_SHA) == []
+    files = ALL | people(**({"robin": ROBIN} | listed))
+    assert openstates_people.load(conn, files, SHA, TODAY) == []
+    return sorted(row[2] for row in holders(conn) if row[0] == "state-house")
+
+
+def test_an_override_can_replace_one_member_of_a_district(committing_conn):
+    house = two_seat_house(committing_conn, holder_override(replaces=REP_ID))
+
+    assert house == ["Nia Newrep", "Robin Rep"]
+
+
+def test_two_overrides_can_each_replace_a_member_of_one_district(committing_conn):
+    house = two_seat_house(
+        committing_conn,
+        holder_override(replaces=REP_ID),
+        holder_override(person_id=OLA_ID, name="Ola Other", replaces=SECOND_REP_ID),
+    )
+
+    assert house == ["Nia Newrep", "Ola Other"]
+
+
+def test_an_override_can_replace_someone_open_states_already_ended(committing_conn):
+    # Vermont: nine of the members who left on 2027-01-05 have an end date.
+    riley_left = person(REP_ID, "Riley Rep", "lower", "7", end="2026-11-30")
+
+    house = two_seat_house(
+        committing_conn, holder_override(replaces=REP_ID), rep=riley_left
+    )
+
+    assert house == ["Nia Newrep", "Robin Rep"]
+
+
+def test_an_override_that_replaces_the_wrong_person_fails_the_office(committing_conn):
+    # Nobody by that id is in the district, so all three would show.
+    text = TWO_SEATS + "openstates_overrides:\n" + holder_override(replaces=OLA_ID)
+    curated_offices.load(committing_conn, {"il.yaml": text.encode()}, CURATED_SHA)
+
+    failed = openstates_people.load(
+        committing_conn, ALL | people(robin=ROBIN), SHA, TODAY
+    )
+
+    assert failed == ["IL"]
+    assert (
+        "state-house district '7': 3 holders for 2 seats (Nia Newrep, Riley Rep,"
+        " Robin Rep)"
+    ) in last_run(committing_conn)["error"]
+
+
+def test_an_override_that_replaces_one_member_is_named_once_open_states_catches_up(
+    committing_conn, capsys
+):
+    nia = person(NEW_REP_ID, "Nia Newrep", "lower", "7", start="2026-12-01")
+
+    house = two_seat_house(committing_conn, holder_override(replaces=REP_ID), nia=nia)
+
+    assert house == ["Nia Newrep", "Robin Rep"]
+    assert (
+        "IL: state-house district '7': Open States now lists Nia Newrep; the"
+        " override may no longer be needed"
+    ) in capsys.readouterr().out
+
+
+def test_a_vacant_override_can_replace_one_member_of_a_district(
+    committing_conn, capsys
+):
+    house = two_seat_house(committing_conn, vacant_override(replaces=REP_ID))
+
+    assert house == ["Robin Rep"]
+    assert "out of date" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("until", [None, "2027-01-12"])
+def test_someone_newer_fills_a_seat_one_member_left(committing_conn, capsys, until):
+    # With a last day too: the newcomer may hold the district's other seat,
+    # so they are never left out.
+    ola = person(OLA_ID, "Ola Other", "lower", "7", start="2026-12-02")
+
+    house = two_seat_house(
+        committing_conn, vacant_override(replaces=REP_ID, until=until), ola=ola
+    )
+
+    assert house == ["Ola Other", "Robin Rep"]
+    assert (
+        "IL: state-house district '7': Open States lists Ola Other from 2026-12-02,"
+        " after the override's 2026-12-01; the seat now shows them; check whether"
+        " the override is out of date"
+    ) in capsys.readouterr().out
+
+
+def test_a_person_seated_elsewhere_needs_an_override_that_replaces_them(
+    committing_conn,
+):
+    # Riley moved to the Senate; district 7's only override replaces Robin.
+    overrides = holder_override(replaces=SECOND_REP_ID) + holder_override(
+        office="state-senate", district="13", person_id=REP_ID, name="Riley Rep"
+    )
+    text = TWO_SEATS + "openstates_overrides:\n" + overrides
+    curated_offices.load(committing_conn, {"il.yaml": text.encode()}, CURATED_SHA)
+
+    failed = openstates_people.load(
+        committing_conn, ALL | people(robin=ROBIN), SHA, TODAY
+    )
+
+    assert failed == ["IL"]
+    assert (
+        "Riley Rep: an override seats them in state-senate district '13', but Open"
+        " States still lists them in state-house district '7', where no override"
+        " replaces them"
+    ) in last_run(committing_conn)["error"]
+
+
+def test_a_member_is_replaced_at_midnight_and_the_others_stay(committing_conn):
+    override = holder_override(replaces=REP_ID, since="2027-01-01")
+    text = TWO_SEATS + "openstates_overrides:\n" + override
+    curated_offices.load(committing_conn, {"il.yaml": text.encode()}, CURATED_SHA)
+    files = ALL | people(robin=ROBIN)
+    last_day = date(2026, 12, 31)
+
+    assert openstates_people.load(committing_conn, files, SHA, last_day) == []
+
+    def house_on(day):
+        rows = serving(committing_conn, day)
+        return [name for office, name in rows if office == "state-house"]
+
+    assert house_on(last_day) == ["Riley Rep", "Robin Rep"]
+    assert house_on(date(2027, 1, 1)) == ["Nia Newrep", "Robin Rep"]
 
 
 # One office with a problem keeps what it had; the rest of the state loads,

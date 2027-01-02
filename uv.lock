@@ -423,7 +423,7 @@ requires-dist = [
     { name = "pyshp", specifier = ">=3.2.0" },
     { name = "python-multipart", specifier = ">=0.0.37" },
     { name = "pyyaml", specifier = ">=6.0.5" },
-    { name = "state-officeholders", git = "https://github.com/jrwiegsDev/state-officeholders?rev=33cbc6d3ab39ae3f15a5056154bf429d6cc4d990" },
+    { name = "state-officeholders", git = "https://github.com/jrwiegsDev/state-officeholders?rev=d4819ecc628aba4a46978d9fae30b352c4c80c08" },
     { name = "uvicorn", specifier = ">=0.58.0" },
 ]
 
@@ -1414,7 +1414,7 @@ wheels = [
 [[package]]
 name = "state-officeholders"
 version = "0.1.0"
-source = { git = "https://github.com/jrwiegsDev/state-officeholders?rev=33cbc6d3ab39ae3f15a5056154bf429d6cc4d990#33cbc6d3ab39ae3f15a5056154bf429d6cc4d990" }
+source = { git = "https://github.com/jrwiegsDev/state-officeholders?rev=d4819ecc628aba4a46978d9fae30b352c4c80c08#d4819ecc628aba4a46978d9fae30b352c4c80c08" }
 dependencies = [
     { name = "email-validator" },
     { name = "pydantic" },

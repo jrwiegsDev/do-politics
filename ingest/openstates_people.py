@@ -240,6 +240,9 @@ class Override:
     kind: str  # "vacant" or "holder"
     since: date
     until: date | None
+    # In a district with several seats, whose Open States role it replaces.
+    # None in a district with one, where it replaces whoever is listed.
+    replaces: UUID | None
     person_id: UUID | None
     name: str | None
     party: str | None
@@ -249,6 +252,24 @@ class Override:
     website: str | None
     contact_form: str | None
     source_urls: list[str]
+
+    def names(self, row: dict) -> bool:
+        """Whether the row is the person the override seats."""
+        return self.kind == "holder" and (
+            row["person_id"] == self.person_id or row["name"] == self.name
+        )
+
+    def takes_over(self, row: dict) -> bool:
+        """Whether the override replaces this Open States role in its district."""
+        return (
+            self.replaces is None
+            or row["person_id"] == self.replaces
+            or self.names(row)
+        )
+
+    def is_older_than(self, row: dict) -> bool:
+        """Whether the person in the row took office after its first day."""
+        return row["took_office_on"] is not None and row["took_office_on"] > self.since
 
 
 STATES_SQL = """
@@ -279,9 +300,9 @@ WHERE source = 'curated'
 OVERRIDES_SQL = """
 SELECT override.office_id, override.district, override.kind,
        lower(override.applies) AS since, upper(override.applies) AS until,
-       override.person_id, override.name, override.party, override.phone,
-       override.office_address, override.email, override.website,
-       override.contact_form, override.source_urls
+       override.replaces, override.person_id, override.name, override.party,
+       override.phone, override.office_address, override.email,
+       override.website, override.contact_form, override.source_urls
 FROM state_openstates_overrides AS override
 JOIN state_offices AS office ON office.id = override.office_id
 WHERE office.state_fips = %(state_fips)s
@@ -700,6 +721,16 @@ def holder_rows(
     return rows, skipped, notes, problems
 
 
+def newer_note(where: str, row: dict, override: Override, shown: bool) -> str:
+    """Say that Open States lists someone who took office after the override began."""
+    return (
+        f"{where}: Open States lists {row['name']} from {row['took_office_on']},"
+        f" after the override's {override.since};"
+        f"{' the seat now shows them;' if shown else ''}"
+        " check whether the override is out of date"
+    )
+
+
 def apply_overrides(
     rows: list[dict],
     overrides: list[Override],
@@ -712,21 +743,23 @@ def apply_overrides(
 
     Each override replaces every Open States role in its seat (office and
     district as Open States writes it): a vacant seat is left empty, and a
-    holder seat gets the person named. A vacant override with no last day
-    ends by itself when Open States lists someone who took office after its
-    first day; a holder override never does. A person an override seats who
-    still holds an Open States role in a seat with no override is a problem,
-    not quietly dropped: the seat they left needs its own override, or it
-    would show nobody without anyone having checked it.
+    holder seat gets the person named. In a district with several seats, one
+    with replaces takes over only that person's role, and the other members
+    stay. A vacant override with no last day ends by itself when Open States
+    lists someone who took office after its first day; a holder override
+    never does. A person an override seats who still holds an Open States
+    role no override replaces is a problem, not quietly dropped: the seat
+    they left needs its own override, or it would show nobody without anyone
+    having checked it.
 
     Returns the rows, the problems, and a note for each seat where Open
     States now lists the override's own person or someone newer, so the
     override can end.
     """
     by_id = {office.id: office for office in offices}
-    seats = {
-        (override.office_id, override.district): override for override in overrides
-    }
+    seats: dict[tuple[int, str], list[Override]] = defaultdict(list)
+    for override in overrides:
+        seats[(override.office_id, override.district)].append(override)
     seated = {
         override.person_id: override
         for override in overrides
@@ -736,40 +769,36 @@ def apply_overrides(
     problems: list[tuple[str | None, str]] = []
     notes: list[str] = []
     for row in rows:
-        override = seats.get((row["office_id"], row["district_name"]))
+        here = seats.get((row["office_id"], row["district_name"]), [])
+        where = f"{row['office_slug']} district '{row['district_name']}'"
+        override = next((one for one in here if one.takes_over(row)), None)
         if override is None:
             kept.append(row)
+            # Someone new beside a vacancy: they may have filled it.
+            for one in here:
+                if one.kind == "vacant" and one.is_older_than(row):
+                    notes.append(newer_note(where, row, one, shown=True))
+                    break
             continue
-        where = f"{row['office_slug']} district '{override.district}'"
-        if override.kind == "holder" and (
-            row["person_id"] == override.person_id or row["name"] == override.name
-        ):
+        if override.names(row):
             notes.append(
                 f"{where}: Open States now lists {row['name']}; the override may"
                 " no longer be needed"
             )
-        elif (
-            row["took_office_on"] is not None and row["took_office_on"] > override.since
-        ):
+        elif override.is_older_than(row):
             # Someone Open States added after the override was written, such
             # as the member elected to a seat the override holds vacant. A
             # vacancy with no last day ends here, so the seat shows them the
             # same night. One with a last day was given it on purpose, and a
             # person another override seats has left this seat.
-            shown = ""
-            if (
+            shown = (
                 override.kind == "vacant"
                 and override.until is None
                 and row["person_id"] not in seated
-            ):
-                kept.append(row)
-                shown = " the seat now shows them;"
-            notes.append(
-                f"{where}: Open States lists {row['name']} from"
-                f" {row['took_office_on']}, after the override's"
-                f" {override.since};{shown} check whether the override is out of"
-                " date"
             )
+            if shown:
+                kept.append(row)
+            notes.append(newer_note(where, row, override, shown))
 
     for row in kept:
         override = seated.get(row["person_id"])
@@ -778,7 +807,8 @@ def apply_overrides(
                 f"{row['name']}: an override seats them in"
                 f" {by_id[override.office_id].slug} district '{override.district}',"
                 f" but Open States still lists them in {row['office_slug']}"
-                f" district '{row['district_name']}', which has no override"
+                f" district '{row['district_name']}', where no override replaces"
+                " them"
             )
             # Both offices wait, or the person would show in both.
             problems.append((row["office_slug"], message))
