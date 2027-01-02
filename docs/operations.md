@@ -66,7 +66,7 @@ Rewrites come first, then drafts, with `[1 of N]` showing how many are waiting. 
 | Decision | What happens |
 |---|---|
 | Approve | Live at once, with its "How this does you" callout. |
-| Approve with a note | Live at once; the 10:45 UTC `revise-summaries` job rewrites it to address the note, and the rewrite comes first in the next review with its changes marked. |
+| Approve with a note | Live at once; the 12:45 UTC `revise-summaries` job rewrites it to address the note, and the rewrite comes first in the next review with its changes marked. |
 | Reject a draft | Never shown. When nothing approved stands for the bill, the next `revise-summaries` run redrafts it, given the rejected text and the note, if any. |
 | Reject a revision | The approved text stays. With a note, the next run tries the revision again; with no note, nothing more happens. |
 
