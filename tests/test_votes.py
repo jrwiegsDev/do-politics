@@ -17,6 +17,7 @@ from ingest.fetch import Download
 from ingest.votes import (
     EASTERN,
     NotPublished,
+    OtherSession,
     VoteNotPosted,
     check_belongs,
     house_list,
@@ -72,7 +73,10 @@ MISSING_XML = b'<xml>Error sanitizing file "roll999.xml". Please try again.</xml
 # The Clerk's list of a year's votes, newest first, in its real layout. It
 # shows only the latest votes, each with its day and month.
 HOUSE_LIST_HTML = """
-<HTML><BODY><TABLE BORDER="1" WIDTH="100%"><TR>
+<HTML><BODY><H2 ALIGN="CENTER">U.S. House of Representatives Roll Call Votes<BR>
+ {heading}<BR>
+<FONT SIZE=-1>as compiled through the electronic voting machine</FONT></H2>
+<TABLE BORDER="1" WIDTH="100%"><TR>
 <TH><FONT FACE="Arial" SIZE="-1">Roll</FONT></TH>
 <TH><FONT FACE="Arial" SIZE="-1">Date</FONT></TH>
 <TH><FONT FACE="Arial" SIZE="-1">Issue</FONT></TH></TR>
@@ -151,13 +155,18 @@ def count(conn, table: str) -> int:
     return conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
 
-def house_list_html(days: dict[int, str]) -> bytes:
+# How the Clerk's list names its session.
+SESSION_119_2 = "119<SUP>th</SUP> Congress - 2<SUP>nd</SUP> Session (2026)"
+SESSION_120_1 = "120<SUP>th</SUP> Congress - 1<SUP>st</SUP> Session (2027)"
+
+
+def house_list_html(days: dict[int, str], heading: str = SESSION_119_2) -> bytes:
     """The Clerk's list showing these votes, by number, with their days ("25-Mar")."""
     rows = [
         HOUSE_LIST_ROW.format(number=number, day=days[number])
         for number in sorted(days, reverse=True)
     ]
-    return HOUSE_LIST_HTML.format(rows="".join(rows)).encode()
+    return HOUSE_LIST_HTML.format(heading=heading, rows="".join(rows)).encode()
 
 
 def refused(url: str, code: int, body: bytes = b"") -> urllib.error.HTTPError:
@@ -806,6 +815,64 @@ def test_senate_session_with_no_list_yet_has_no_votes(monkeypatch, no_waiting):
     assert list(found) == []
 
 
+# On 2027-01-02 both chambers' addresses for the 120th's first session were
+# already up, and still showed the 119th's second.
+
+
+def test_house_list_still_showing_the_last_session_has_no_votes(clerk, capsys):
+    last_session = house_list_html({382: "21-Dec", 383: "21-Dec"})
+    asked = clerk({}, {house_list_url(120, 1): last_session})
+
+    assert numbers(house_votes(120, 1, 0, date(2027, 1, 3))) == []
+    assert asked == [(house_list_url(120, 1), 4), (house_url(120, 1, 1), 1)]
+    assert (
+        "https://clerk.house.gov/evslegacy/2027/index.asp shows Congress 119,"
+        " session 2, not Congress 120, session 1"
+    ) in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("after", [0, 1])
+def test_house_votes_load_while_the_list_still_shows_the_last_session(clerk, after):
+    # The next night too: the votes do not wait for the Clerk's list to move.
+    votes = {house_url(120, 1, n): house(n) for n in (1, 2)}
+    clerk(votes, {house_list_url(120, 1): house_list_html({383: "21-Dec"})})
+
+    found = numbers(house_votes(120, 1, after, date(2027, 1, 4)))
+
+    assert found == [1, 2][after:]
+
+
+def test_house_list_that_does_not_name_its_session_is_still_read(clerk):
+    clerk(TWO_VOTES, {house_list_url(119, 2): house_list_html({2: "25-Mar"}, "Votes")})
+
+    assert numbers(house_votes(119, 2, 0, date(2026, 3, 27))) == [1, 2]
+
+
+def test_senate_list_still_showing_the_last_session_has_no_votes(
+    monkeypatch, no_waiting, capsys
+):
+    documents = {senate_menu_url(120, 1): ET.fromstring(SENATE_MENU_XML)}
+    monkeypatch.setattr("ingest.votes.fetch_xml", fake_senate_fetch(documents))
+
+    found = senate_votes(120, 1, 0, BIOGUIDE_BY_LIS, date(2027, 1, 12))
+
+    assert list(found) == []
+    assert (
+        "vote_menu_120_1.xml shows Congress 119, session 2, not Congress 120, session 1"
+    ) in capsys.readouterr().out
+
+
+def test_senate_list_of_another_session_fails_once_the_session_has_votes(
+    monkeypatch, no_waiting
+):
+    # Unlike the House's, no Senate vote is found without the list.
+    documents = {senate_menu_url(120, 1): ET.fromstring(SENATE_MENU_XML)}
+    monkeypatch.setattr("ingest.votes.fetch_xml", fake_senate_fetch(documents))
+
+    with pytest.raises(OtherSession, match="vote_menu_120_1.xml shows Congress 119"):
+        list(senate_votes(120, 1, 4, BIOGUIDE_BY_LIS, date(2027, 1, 12)))
+
+
 def test_load_current_checks_the_earlier_session_too(committing_conn, clerk):
     add_members(committing_conn)
     first_of_the_120th = ET.fromstring(
@@ -817,7 +884,7 @@ def test_load_current_checks_the_earlier_session_too(committing_conn, clerk):
         {house_url(119, 2, 1): house(1), house_url(120, 1, 1): first_of_the_120th},
         {
             house_list_url(119, 2): house_list_html({1: "25-Mar"}),
-            house_list_url(120, 1): house_list_html({1: "05-Jan"}),
+            house_list_url(120, 1): house_list_html({1: "05-Jan"}, SESSION_120_1),
         },
     )
 

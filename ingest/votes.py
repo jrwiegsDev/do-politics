@@ -13,6 +13,7 @@ today's date, and the session before it is checked as well.
 """
 
 import argparse
+import re
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -48,6 +49,9 @@ POSTING_DAYS = 3
 # Part of what the Clerk's site says, with HTTP 500, for a roll call it has no
 # file for. Until 2026-12-30 it sent HTTP 200 and a small error document.
 NO_HOUSE_FILE = b"vote file could not be read"
+
+# The heading of the Clerk's list: "119th Congress - 2nd Session (2026)".
+HOUSE_LIST_SESSION = re.compile(r"(\d+)[a-z]{2} Congress\s*-\s*(\d)[a-z]{2} Session")
 
 LAST_LOADED_SQL = """
 SELECT coalesce(max(roll_number), 0)
@@ -123,6 +127,14 @@ class NotPublished(Exception):
 
 class VoteNotPosted(Exception):
     """A vote was held more than POSTING_DAYS ago and its page is still not up."""
+
+
+class OtherSession(Exception):
+    """A chamber's address for one session's list shows another session's.
+
+    Both chambers put the address for a new session up early, and until its
+    first votes it shows the session before.
+    """
 
 
 def still_posting(held_on: date, today: date) -> bool:
@@ -288,6 +300,15 @@ def parse_senate(
     return vote, positions
 
 
+def check_list(url: str, shown: tuple[int, int], congress: int, session: int) -> None:
+    """Raise OtherSession when a list names another (congress, session) than the one asked for."""
+    if shown != (congress, session):
+        raise OtherSession(
+            f"{url} shows Congress {shown[0]}, session {shown[1]},"
+            f" not Congress {congress}, session {session}"
+        )
+
+
 def fetch_house_vote(url: str, attempts: int = ATTEMPTS) -> ET.Element:
     """Download one House roll call, or raise NotPublished if the Clerk has no file for it."""
     try:
@@ -305,7 +326,8 @@ def house_list(congress: int, session: int) -> dict[int, date]:
     """Return the date of each vote on the Clerk's list for a session, by its number.
 
     The list shows only the latest votes, so its highest number is how many
-    the session has held. A session that has not held a vote yet has no list.
+    the session has held. A session that has not held a vote yet has no list,
+    or its address still shows the last session's, which raises OtherSession.
 
     The list gives a vote's day and month, such as "21-Dec", and is filed
     under the year the session began. A session ends by January 3, so a vote
@@ -320,9 +342,13 @@ def house_list(congress: int, session: int) -> dict[int, date]:
             return {}
         raise
 
+    soup = BeautifulSoup(page, "html.parser")
+    if shown := HOUSE_LIST_SESSION.search(soup.get_text()):
+        check_list(url, (int(shown[1]), int(shown[2])), congress, session)
+
     year = session_year(congress, session)
     dates = {}
-    for row in BeautifulSoup(page, "html.parser").find_all("tr"):
+    for row in soup.find_all("tr"):
         cells = [cell.get_text(strip=True) for cell in row.find_all("td")]
         if len(cells) < 2 or not cells[0].isdigit():
             continue
@@ -342,13 +368,19 @@ def house_votes(
     call that does not exist looks like a failure of the site. A listed vote
     can still be missing its page, as in the Senate: that ends the run
     quietly while the vote is recent, and fails it once the vote is older.
+    While the list still shows another session, votes are asked for one by one.
     """
-    listed = house_list(congress, session)
-    if after and not listed:
-        raise ValueError(
-            f"{house_list_url(congress, session)} lists no votes, though roll call "
-            f"{after} is already loaded: the page has moved or changed its layout"
-        )
+    try:
+        listed = house_list(congress, session)
+    except OtherSession as error:
+        print(f"{error}; asking for each roll call instead")
+        listed = {}
+    else:
+        if after and not listed:
+            raise ValueError(
+                f"{house_list_url(congress, session)} lists no votes, though roll call "
+                f"{after} is already loaded: the page has moved or changed its layout"
+            )
 
     newest = max(listed, default=0)
     for number in range(after + 1, newest + 1):
@@ -424,14 +456,29 @@ def senate_votes(
 ) -> Iterator[tuple[dict, list[dict]]]:
     """Yield each Senate vote after the given number, oldest first, from the session's list.
 
-    A session that has not held a vote yet has no list, which is not an error:
-    there is simply nothing to load. The Senate can list a vote before its
+    A session that has not held a vote yet has no list, or its address still
+    shows the last session's. Neither is an error: there is simply nothing to
+    load. Once the session has stored votes, another session's list fails the
+    run, since no vote is found without it. The Senate can list a vote before its
     page is up. Such a vote ends the run quietly while it is recent, so the
     next run starts from it, and fails the run once it is older.
     """
+    url = senate_menu_url(congress, session)
     try:
-        menu = fetch_xml(senate_menu_url(congress, session))
+        menu = fetch_xml(url)
     except NotPublished:
+        return
+
+    shown = (
+        int(required_text(menu, "congress")),
+        int(required_text(menu, "session")),
+    )
+    try:
+        check_list(url, shown, congress, session)
+    except OtherSession as error:
+        if after:
+            raise
+        print(f"{error}; there are no votes to load yet")
         return
 
     dates = held_dates(menu)
