@@ -2,9 +2,18 @@
 
 from datetime import date
 
-from helpers import MISSOURI_SENATOR, REP_12, REP_13, SENATOR_A, SENATOR_B, add, names
+from helpers import (
+    MISSOURI_SENATOR,
+    REP_12,
+    REP_13,
+    SENATOR_A,
+    SENATOR_B,
+    add,
+    add_roles,
+    names,
+)
 
-from app.officials import find_official, find_officials, find_updating_seats
+from app.officials import find_official, find_officials, find_roles, find_updating_seats
 
 ON_DATE = date(2026, 6, 1)
 
@@ -56,13 +65,28 @@ def test_one_official_is_found_by_bioguide_id(conn):
     )
 
 
-def test_one_official_comes_with_their_leadership_roles(conn):
-    add(conn, REP_13 | {"leadership_titles": ["Speaker of the House"]})
+def test_a_members_leadership_roles_are_found_with_their_dates(conn):
+    add(conn, REP_13, REP_12)
+    add_roles(
+        conn,
+        "T000012",
+        ("House Majority Leader", date(2023, 1, 3), date(2025, 1, 3)),
+        ("Speaker of the House", date(2025, 1, 3), None),
+    )
 
-    found = find_official(conn, "T000012")
-
-    assert found is not None
-    assert found["leadership_titles"] == ["Speaker of the House"]
+    assert find_roles(conn, "T000012") == [
+        {
+            "title": "House Majority Leader",
+            "starts_on": date(2023, 1, 3),
+            "ends_on": date(2025, 1, 3),
+        },
+        {
+            "title": "Speaker of the House",
+            "starts_on": date(2025, 1, 3),
+            "ends_on": None,
+        },
+    ]
+    assert find_roles(conn, "T000013") == []
 
 
 def test_an_id_nobody_holds_a_seat_under_finds_nothing(conn):

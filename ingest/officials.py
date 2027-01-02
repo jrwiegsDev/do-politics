@@ -1,4 +1,4 @@
-"""Load sitting members of Congress, and every term each has served, from congress-legislators.
+"""Load sitting members of Congress, with their terms and leadership roles, from congress-legislators.
 
 Usage:
     uv run --env-file .env python -m ingest.officials
@@ -9,7 +9,6 @@ import argparse
 import json
 from datetime import date
 
-from ingest.congress import today_in_washington
 from ingest.db import connect
 from ingest.fetch import read_url
 from ingest.logs import configure_logging
@@ -29,12 +28,12 @@ UPSERT_SQL = """
 INSERT INTO officials (
     bioguide_id, name, party, chamber, state, state_fips, district_code,
     term_start, term_end, phone, office_address, website, contact_form,
-    leadership_titles, source
+    source
 )
 VALUES (
     %(bioguide_id)s, %(name)s, %(party)s, %(chamber)s, %(state)s, %(state_fips)s, %(district_code)s,
     %(term_start)s, %(term_end)s, %(phone)s, %(office_address)s, %(website)s, %(contact_form)s,
-    %(leadership_titles)s, %(source)s
+    %(source)s
 )
 ON CONFLICT (bioguide_id)
 DO UPDATE SET
@@ -50,7 +49,6 @@ DO UPDATE SET
     office_address = EXCLUDED.office_address,
     website = EXCLUDED.website,
     contact_form = EXCLUDED.contact_form,
-    leadership_titles = EXCLUDED.leadership_titles,
     source = EXCLUDED.source,
     updated_at = now();
 """
@@ -69,6 +67,22 @@ INSERT INTO official_terms (
 VALUES (
     %(bioguide_id)s, %(position)s, %(chamber)s, %(state)s, %(district)s, %(party)s,
     %(starts_on)s, %(ends_on)s, %(how)s
+);
+"""
+
+# Replaced as a set, like the terms: a role gets its end date in the file
+# only once it is over.
+DELETE_ROLES_SQL = """
+DELETE FROM official_leadership_roles
+WHERE bioguide_id = ANY(%(bioguide_ids)s);
+"""
+
+INSERT_ROLE_SQL = """
+INSERT INTO official_leadership_roles (
+    bioguide_id, position, title, starts_on, ends_on
+)
+VALUES (
+    %(bioguide_id)s, %(position)s, %(title)s, %(starts_on)s, %(ends_on)s
 );
 """
 
@@ -96,26 +110,8 @@ def district_code_for(state: str, district: int) -> str:
     return f"{district:02d}"
 
 
-def current_leadership_titles(member: dict, on_date: date) -> list[str]:
-    """Return the titles of the leadership roles a member holds on a date.
-
-    A role still held has no end date. One that has ended, or has not
-    started yet, is left out.
-    """
-    return [
-        role["title"]
-        for role in member.get("leadership_roles", [])
-        if date.fromisoformat(role["start"]) <= on_date
-        and ("end" not in role or date.fromisoformat(role["end"]) > on_date)
-    ]
-
-
-def to_row(member: dict, on_date: date | None = None) -> dict:
-    """Turn one member record into one row for the officials table.
-
-    on_date decides which leadership roles are current; it is today unless
-    a test names another day.
-    """
+def to_row(member: dict) -> dict:
+    """Turn one member record into one row for the officials table."""
     term = member["terms"][-1]
     name = member["name"]
     state = term["state"]
@@ -141,9 +137,6 @@ def to_row(member: dict, on_date: date | None = None) -> dict:
         "office_address": term.get("address"),
         "website": term.get("url"),
         "contact_form": term.get("contact_form"),
-        "leadership_titles": current_leadership_titles(
-            member, on_date or today_in_washington()
-        ),
         "source": SOURCE,
     }
 
@@ -171,8 +164,25 @@ def to_terms(member: dict) -> list[dict]:
     ]
 
 
-def read_officials() -> tuple[list[dict], list[dict]]:
-    """Download and transform every member and their terms.
+def to_roles(member: dict) -> list[dict]:
+    """Turn one member record's leadership roles into rows for official_leadership_roles.
+
+    The file lists a role once per Congress, and one still held has no end date.
+    """
+    return [
+        {
+            "bioguide_id": member["id"]["bioguide"],
+            "position": position,
+            "title": role["title"],
+            "starts_on": date.fromisoformat(role["start"]),
+            "ends_on": date.fromisoformat(role["end"]) if "end" in role else None,
+        }
+        for position, role in enumerate(member.get("leadership_roles", []))
+    ]
+
+
+def read_officials() -> tuple[list[dict], list[dict], list[dict]]:
+    """Download and transform every member, their terms and their leadership roles.
 
     Refuses a file that is too short, before anything is written.
     """
@@ -184,19 +194,20 @@ def read_officials() -> tuple[list[dict], list[dict]]:
         )
 
     terms = [term for member in members for term in to_terms(member)]
-    return rows, terms
+    roles = [role for member in members for role in to_roles(member)]
+    return rows, terms, roles
 
 
 def load(conn) -> tuple[int, int, int]:
-    """Upsert every member, replace their terms and remove the departed, as one run.
+    """Upsert every member, replace their terms and roles and remove the departed, as one run.
 
-    It is one transaction, so the officials and their terms never disagree.
-    A departed member's terms go with them (ON DELETE CASCADE). Returns how
+    It is one transaction, so the officials, their terms and their leadership
+    roles never disagree. A departed member's go with them (ON DELETE CASCADE). Returns how
     many members were loaded, how many terms, and how many members were
     removed.
     """
     with record_run(conn, JOB, SOURCE) as run:
-        rows, terms = read_officials()
+        rows, terms, roles = read_officials()
         bioguide_ids = [row["bioguide_id"] for row in rows]
         with conn.cursor() as cur:
             cur.executemany(UPSERT_SQL, rows)
@@ -206,6 +217,8 @@ def load(conn) -> tuple[int, int, int]:
             removed = cur.rowcount
             cur.execute(DELETE_TERMS_SQL, {"bioguide_ids": bioguide_ids})
             cur.executemany(INSERT_TERM_SQL, terms)
+            cur.execute(DELETE_ROLES_SQL, {"bioguide_ids": bioguide_ids})
+            cur.executemany(INSERT_ROLE_SQL, roles)
         run.rows_loaded = len(rows)
 
     return len(rows), len(terms), removed
@@ -222,7 +235,7 @@ def main() -> None:
     args = parser.parse_args()
 
     if args.dry_run:
-        rows, terms = read_officials()
+        rows, terms, _ = read_officials()
         for row in rows:
             print(
                 row["bioguide_id"],
