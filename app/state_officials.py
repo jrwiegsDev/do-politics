@@ -82,7 +82,10 @@ ORDER BY
 # its codes is the point's district in its chamber. It has the same columns
 # as a holder, with nobody in them. A seat with someone stored and serving is
 # not vacant: the Open States loader fills one when Open States lists someone
-# who took office after the vacancy began (apply_overrides).
+# who took office after the vacancy began (apply_overrides). In a district with
+# several seats, an override that names who left (replaces) is one empty seat
+# beside the others, so it shows while the district has fewer people serving,
+# and vacancies already counted, than seats.
 FIND_VACANT_SEATS_SQL = """
 SELECT office.category, office.title, office.ballot, NULL::uuid AS person_id,
        NULL::text AS name, NULL::text AS party, seat.seat_label,
@@ -101,14 +104,25 @@ WHERE office.state_fips = %(state_fips)s
       WHERE district.chamber = office.district_chamber
         AND district.code = ANY (seat.district_codes)
   )
-  AND NOT EXISTS (
-      SELECT 1
+  AND (
+      SELECT count(*)
       FROM state_officials AS holder
       WHERE holder.office_id = seat.office_id
         AND holder.district_codes && seat.district_codes
         AND holder.seat_label IS NOT DISTINCT FROM seat.seat_label
         AND holder.terms @> %(on_date)s::date
-  );
+  ) + (
+      SELECT count(*)
+      FROM state_openstates_overrides AS counted
+      WHERE counted.office_id = seat.office_id
+        AND counted.district = seat.district
+        AND counted.kind = 'vacant'
+        AND counted.applies @> %(on_date)s::date
+        AND counted.id < seat.id
+  ) < CASE
+      WHEN seat.replaces IS NULL THEN 1
+      ELSE coalesce((office.seats_by_district ->> seat.district)::int, office.seats)
+  END;
 """
 
 # An office elected statewide, or a commission, court or board, where somebody

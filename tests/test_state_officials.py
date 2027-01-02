@@ -860,16 +860,18 @@ def test_a_vacant_seat_is_not_also_being_updated(conn):
 # Vacant seats: state-officeholders shows a seat vacant where Open States lags
 
 
-def add_vacant_seat(conn, office_id, codes, applies="[2026-12-01,)", seat_label=None):
+def add_vacant_seat(
+    conn, office_id, codes, applies="[2026-12-01,)", seat_label=None, replaces=None
+):
     """Store a vacant override for a seat, as ingest/curated_offices.py does."""
     conn.execute(
         """
         INSERT INTO state_openstates_overrides
             (office_id, district, district_codes, seat_label, kind, applies,
-             source_urls, source)
-        VALUES (%s, %s, %s, %s, 'vacant', %s, '{https://example.gov/roster}', 'x')
+             replaces, source_urls, source)
+        VALUES (%s, %s, %s, %s, 'vacant', %s, %s, '{https://example.gov/roster}', 'x')
         """,
-        (office_id, codes[0].lstrip("0"), codes, seat_label, applies),
+        (office_id, codes[0].lstrip("0"), codes, seat_label, applies, replaces),
     )
 
 
@@ -941,6 +943,35 @@ def test_a_vacant_seat_shows_beside_the_districts_other_seat(conn):
     assert sorted(
         (row["seat_label"], row["name"], row["vacant"]) for row in found["legislature"]
     ) == [("Seat A", None, True), ("Seat B", "Lee Rep", False)]
+
+
+def test_a_seat_one_member_left_shows_vacant_beside_the_others(conn):
+    # A district with two seats: each vacant override names who left.
+    house = legislature_office(conn, "lower")
+    conn.execute(
+        "UPDATE state_offices SET seats_by_district = '{\"96\": 2}' WHERE id = %s",
+        (house,),
+    )
+
+    def shown():
+        found = find_state_officials(conn, "17", CAPITOL_DISTRICTS, date(2026, 12, 7))
+        assert found is not None
+        return [(row["name"], row["vacant"]) for row in found["legislature"]]
+
+    add_vacant_seat(conn, house, ["096"], replaces=uuid4())
+    add_state_official(conn, house, "Lee Rep", district_codes=["096"])
+    assert sorted(shown(), key=str) == [("Lee Rep", False), (None, True)]
+
+    # The other member leaves too, then someone fills one of the two seats.
+    conn.execute("DELETE FROM state_officials WHERE office_id = %s", (house,))
+    add_vacant_seat(conn, house, ["096"], replaces=uuid4())
+    assert shown() == [(None, True), (None, True)]
+    add_state_official(conn, house, "Ola Other", district_codes=["096"])
+    assert sorted(shown(), key=str) == [("Ola Other", False), (None, True)]
+
+    # Both are filled while the overrides are still stored.
+    add_state_official(conn, house, "Nia Newrep", district_codes=["096"])
+    assert shown() == [("Nia Newrep", False), ("Ola Other", False)]
 
 
 def test_a_vacant_seat_shows_only_on_the_days_it_applies(conn):
