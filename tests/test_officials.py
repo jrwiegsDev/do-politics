@@ -10,10 +10,10 @@ from helpers import last_run
 from ingest.officials import (
     DELETE_DEPARTED_SQL,
     UPSERT_SQL,
-    current_leadership_titles,
     district_code_for,
     load,
     read_officials,
+    to_roles,
     to_row,
     to_terms,
 )
@@ -88,12 +88,8 @@ def test_house_member_becomes_a_row_from_the_latest_term():
         "office_address": "100 Example House Office Building Washington DC 20515",
         "website": "https://example.house.gov",
         "contact_form": None,
-        "leadership_titles": [],
         "source": "legislators-current",
     }
-
-
-ON_DATE = date(2026, 10, 21)
 
 
 def with_roles(*roles):
@@ -101,52 +97,33 @@ def with_roles(*roles):
     return SENATOR | {"leadership_roles": list(roles)}
 
 
-def test_a_role_still_held_is_current():
-    member = with_roles({"title": "Senate Minority Whip", "start": "2025-01-03"})
-
-    assert current_leadership_titles(member, ON_DATE) == ["Senate Minority Whip"]
-
-
-def test_a_role_that_has_ended_or_not_started_is_left_out():
-    member = with_roles(
-        {"title": "Senate Majority Leader", "start": "2019-01-03", "end": "2021-01-03"},
-        {"title": "Speaker of the House", "start": "2027-01-03"},
-    )
-
-    assert current_leadership_titles(member, ON_DATE) == []
+WHIP_THEN_LEADER = with_roles(
+    {"title": "Senate Minority Whip", "start": "2023-01-03", "end": "2025-01-03"},
+    {"title": "Senate Majority Leader", "start": "2025-01-03"},
+)
 
 
-def test_a_role_ends_on_its_end_date():
-    member = with_roles(
-        {"title": "Senate Majority Leader", "start": "2025-01-03", "end": "2026-10-21"}
-    )
-
-    assert current_leadership_titles(member, date(2026, 10, 20)) == [
-        "Senate Majority Leader"
-    ]
-    assert current_leadership_titles(member, ON_DATE) == []
-
-
-def test_every_current_role_is_kept():
-    member = with_roles(
-        {"title": "Senate Minority Leader", "start": "2025-01-03"},
-        {"title": "Senate Democratic Conference Chair", "start": "2025-01-03"},
-    )
-
-    assert current_leadership_titles(member, ON_DATE) == [
-        "Senate Minority Leader",
-        "Senate Democratic Conference Chair",
+def test_every_leadership_role_becomes_a_row_with_its_dates():
+    assert to_roles(WHIP_THEN_LEADER) == [
+        {
+            "bioguide_id": "T000002",
+            "position": 0,
+            "title": "Senate Minority Whip",
+            "starts_on": date(2023, 1, 3),
+            "ends_on": date(2025, 1, 3),
+        },
+        {
+            "bioguide_id": "T000002",
+            "position": 1,
+            "title": "Senate Majority Leader",
+            "starts_on": date(2025, 1, 3),
+            "ends_on": None,
+        },
     ]
 
 
-def test_a_member_with_no_roles_has_none():
-    assert current_leadership_titles(SENATOR, ON_DATE) == []
-
-
-def test_the_row_carries_the_current_roles():
-    member = with_roles({"title": "Senate Minority Whip", "start": "2025-01-03"})
-
-    assert to_row(member, ON_DATE)["leadership_titles"] == ["Senate Minority Whip"]
+def test_a_member_with_no_leadership_roles_has_no_rows():
+    assert to_roles(SENATOR) == []
 
 
 def test_senator_has_no_district():
@@ -319,3 +296,47 @@ def test_a_failed_run_leaves_the_terms_as_they_were(committing_conn, monkeypatch
         load(committing_conn)
 
     assert len(terms_in_db(committing_conn)) == 3
+
+
+def roles_in_db(conn):
+    return conn.execute(
+        "SELECT bioguide_id, position, title, ends_on FROM official_leadership_roles"
+        " ORDER BY bioguide_id, position"
+    ).fetchall()
+
+
+def test_load_stores_every_role_and_replaces_them_on_the_next_run(
+    committing_conn, monkeypatch
+):
+    monkeypatch.setattr("ingest.officials.MIN_EXPECTED_MEMBERS", 1)
+    monkeypatch.setattr(
+        "ingest.officials.fetch", lambda: [HOUSE_MEMBER, WHIP_THEN_LEADER]
+    )
+    load(committing_conn)
+    assert roles_in_db(committing_conn) == [
+        ("T000002", 0, "Senate Minority Whip", date(2025, 1, 3)),
+        ("T000002", 1, "Senate Majority Leader", None),
+    ]
+
+    # The file ends the role once the next Congress picks its leaders.
+    _, leader = WHIP_THEN_LEADER["leadership_roles"]
+    ended = with_roles(leader | {"end": "2027-01-03"})
+    monkeypatch.setattr("ingest.officials.fetch", lambda: [HOUSE_MEMBER, ended])
+    load(committing_conn)
+
+    assert roles_in_db(committing_conn) == [
+        ("T000002", 0, "Senate Majority Leader", date(2027, 1, 3)),
+    ]
+
+
+def test_a_departed_members_roles_go_with_them(committing_conn, monkeypatch):
+    monkeypatch.setattr("ingest.officials.MIN_EXPECTED_MEMBERS", 1)
+    monkeypatch.setattr(
+        "ingest.officials.fetch", lambda: [HOUSE_MEMBER, WHIP_THEN_LEADER]
+    )
+    load(committing_conn)
+
+    monkeypatch.setattr("ingest.officials.fetch", lambda: [HOUSE_MEMBER])
+    load(committing_conn)
+
+    assert roles_in_db(committing_conn) == []

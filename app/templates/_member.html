@@ -64,7 +64,7 @@
                 <button type="button" class="tip-trigger" aria-describedby="salary-{{ key }}">
                   {{- row.per_day | dollars }} per day voted</button>
                 <span class="tip-text" id="salary-{{ key }}">Salary:
-                  <a href="{{ pay_source_url }}" rel="noopener" target="_blank">{{ salary | dollars }}/year<span class="visually-hidden"> (opens in a new tab)</span></a></span>
+                  <a href="{{ pay_source_url }}" rel="noopener" target="_blank">{{ row.salary | dollars }}/year<span class="visually-hidden"> (opens in a new tab)</span></a></span>
               </span>
             </p>
             {% endif %}

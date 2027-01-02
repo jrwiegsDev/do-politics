@@ -23,7 +23,6 @@ ORDER BY chamber DESC, name;
 FIND_OFFICIAL_SQL = """
 SELECT bioguide_id, name, party, chamber, state, district_code,
        phone, office_address, website, contact_form,
-       leadership_titles,
        p.bioguide_id IS NOT NULL AS has_photo, p.attribution AS photo_credit
 FROM officials
 LEFT JOIN member_photos AS p USING (bioguide_id)
@@ -114,3 +113,20 @@ def find_terms(conn: psycopg.Connection, bioguide_id: str) -> list[dict]:
     """Return every term a sitting member has served, oldest first."""
     with conn.cursor(row_factory=dict_row) as cur:
         return cur.execute(FIND_TERMS_SQL, {"bioguide_id": bioguide_id}).fetchall()
+
+
+FIND_ROLES_SQL = """
+SELECT title, starts_on, ends_on
+FROM official_leadership_roles
+WHERE bioguide_id = %(bioguide_id)s
+ORDER BY position;
+"""
+
+
+def find_roles(conn: psycopg.Connection, bioguide_id: str) -> list[dict]:
+    """Return every leadership role a sitting member has held, as the file lists them.
+
+    ends_on is None for a role they still hold.
+    """
+    with conn.cursor(row_factory=dict_row) as cur:
+        return cur.execute(FIND_ROLES_SQL, {"bioguide_id": bioguide_id}).fetchall()

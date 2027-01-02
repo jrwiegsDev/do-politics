@@ -27,11 +27,10 @@ from app.bills import (
 from app.deps import Borrow, Conn, lookup_wait
 from app.geocoder import GeocoderUnavailable, geocode
 from app.lookup import lookup
-from app.officials import find_official, find_terms
+from app.officials import find_official, find_roles, find_terms
 from app.pay import (
     PAY_SOURCE_URL,
     pay_for_session,
-    salary,
 )
 from app.search import MAX_LENGTH, read_search
 from app.service import service_lines
@@ -434,13 +433,12 @@ def member_tile(request: Request, conn: Conn, bioguide_id: BioguideId) -> HTMLRe
     if official is None:
         return message(request, "Nobody holding a seat in Congress has that ID.", 404)
 
-    # The member's current leadership roles set the pay for every year shown.
-    yearly = salary(official["leadership_titles"])
+    roles = find_roles(conn, bioguide_id)
     terms = find_terms(conn, bioguide_id)
     today = today_in_washington()
     attendance = label_years(
         [
-            pay_for_session(row, yearly, terms, today)
+            pay_for_session(row, roles, terms, today)
             for row in find_attendance(conn, bioguide_id)
         ]
     )
@@ -448,7 +446,6 @@ def member_tile(request: Request, conn: Conn, bioguide_id: BioguideId) -> HTMLRe
         "official": official,
         "attendance": attendance,
         "service": service_lines(terms),
-        "salary": yearly,
         "topics": find_policy_areas(conn, bioguide_id),
         "pay_source_url": PAY_SOURCE_URL,
     }

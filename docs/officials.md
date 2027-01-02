@@ -4,9 +4,11 @@ Part of the DoPolitics documentation; the [README](../README.md) has the overvie
 
 ## Officials
 
-The `officials` table (`migrations/versions/0003_officials.py`) holds one row per sitting member of Congress: name, party, chamber, state, term dates and DC office contacts (phone, address, website, and a contact form where one is published). `leadership_titles` (`migrations/versions/0010_leadership_titles.py`) lists the party and chamber leadership roles a member holds today, such as "Speaker of the House", read from the same file; most members have none. A vacant seat has no row, so the app can say a seat is vacant instead of showing a placeholder.
+The `officials` table (`migrations/versions/0003_officials.py`) holds one row per sitting member of Congress: name, party, chamber, state, term dates and DC office contacts (phone, address, website, and a contact form where one is published). A vacant seat has no row, so the app can say a seat is vacant instead of showing a placeholder.
 
 `official_terms` (`migrations/versions/0014_official_terms.py`) holds every term each sitting member has served, oldest first, as the same file lists it: chamber, state, district (House only, `0` for at-large), party, start and end dates, and `how` (`appointment` or `special-election`, when the file says). A term has no identifier of its own, so a row is keyed by the member and its position in the list, and it is removed with its member (`ON DELETE CASCADE`).
+
+`official_leadership_roles` (`migrations/versions/0033_official_leadership_roles.py`) holds every party and chamber leadership role each sitting member has held, such as "Speaker of the House", with its start and end dates, from the same file; most members have none. The file lists a role once per Congress and gives it an end date only once it is over, so a role still held has none. Roles set each year's pay (see [the member tile](web-app.md)) and are not shown by name. They replace `officials.leadership_titles`, which held only today's titles: nothing reads that column any more, and a later migration drops it.
 
 `ingest/officials.py` loads both from [unitedstates/congress-legislators](https://github.com/unitedstates/congress-legislators):
 

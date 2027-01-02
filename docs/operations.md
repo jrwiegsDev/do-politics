@@ -539,7 +539,7 @@ The 119th Congress ends and the 120th is sworn in at noon Eastern. Most of it ha
 - The loaders work out the Congress and session from the date: `load-votes` moves to the 120th's first session and still checks the 119th's last, and `load-bills` adds the 120th's bills.
 - The district lookup switches to the 120th's maps, already loaded, which take effect that day.
 - Members whose terms end that day drop out of the officials tile, where each of their seats says "A new term has begun; we're updating this seat." instead of "vacant", and the members job deletes them once congress-legislators moves them to its historical file.
-- Re-elected members keep their pay for 2025 and 2026, worked out from their past terms.
+- Re-elected members keep their pay for 2025 and 2026, worked out from their past terms and the leadership roles they held then. New leaders are paid as leaders once congress-legislators lists their roles, which can be later than it lists the new members.
 
 New members appear only once congress-legislators lists them and the members job has run. That job runs at 08:00 UTC (2 a.m. Central), so without a hand run their seats can carry that message for most of a day. The House's first roll calls, the quorum call and the vote for Speaker, name every new member.
 

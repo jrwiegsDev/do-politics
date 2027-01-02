@@ -19,6 +19,7 @@ from helpers import (
     add_generated,
     add_illinois_state_officials,
     add_members,
+    add_roles,
     add_state_contact,
     add_state_notice,
     add_state_office,
@@ -1129,14 +1130,32 @@ def test_member_tile_pays_a_member_who_changed_chambers_for_their_house_years(
 
 def test_member_tile_pays_a_leader_more(client, conn):
     add_members(conn)
-    add(conn, seated(PAT_IN_OFFICE) | {"leadership_titles": ["Speaker of the House"]})
+    add(conn, seated(PAT_IN_OFFICE))
     add_terms(conn, PAT, ("house", "2025-01-03", "2027-01-03"))
+    add_roles(conn, PAT, ("Speaker of the House", "2025-01-03", None))
     add_vote(conn, 1, day=5, positions={PAT: "Yea"}, session=1)
 
     tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
 
     assert f"Salary: {SALARY_LINK}$223,500/year{NEW_TAB}</a>" in tile
     assert "$223,500 per day voted</button>" in tile
+
+
+def test_member_tile_pays_each_year_by_the_role_held_then(client, conn):
+    # Speaker through 2025, and no longer in 2026.
+    add_members(conn)
+    add(conn, seated(PAT_IN_OFFICE))
+    add_terms(conn, PAT, ("house", "2025-01-03", "2027-01-03"))
+    add_roles(conn, PAT, ("Speaker of the House", "2025-01-03", "2026-01-01"))
+    add_vote(conn, 1, day=5, positions={PAT: "Yea"}, session=1)
+    add_vote(conn, 2, day=6, positions={PAT: "Yea"}, session=2)
+
+    tile = " ".join(client.get(f"/tiles/members/{PAT}").text.split())
+
+    year_2026, year_2025 = tile.split('class="year-stats"')[1:3]
+    assert f"Salary: {SALARY_LINK}$174,000/year{NEW_TAB}</a>" in year_2026
+    assert f"Salary: {SALARY_LINK}$223,500/year{NEW_TAB}</a>" in year_2025
+    assert "$223,500 per day voted</button>" in year_2025
 
 
 def test_member_tile_has_no_minimum_wage_comparison(client, conn):

@@ -41,7 +41,6 @@ def official(
         "office_address": None,
         "website": None,
         "contact_form": None,
-        "leadership_titles": [],
         "source": "test",
     }
 
@@ -74,6 +73,20 @@ def add_terms(conn, bioguide_id, *terms):
             " district, party, starts_on, ends_on) VALUES"
             " (%s, %s, %s, 'IL', %s, 'Democrat', %s, %s)",
             [bioguide_id, position, chamber, district, starts_on, ends_on],
+        )
+
+
+def add_roles(conn, bioguide_id, *roles):
+    """Store an official's leadership roles, each a (title, starts_on, ends_on) tuple.
+
+    ends_on is None for a role they still hold.
+    """
+    for position, (title, starts_on, ends_on) in enumerate(roles):
+        conn.execute(
+            "INSERT INTO official_leadership_roles"
+            " (bioguide_id, position, title, starts_on, ends_on)"
+            " VALUES (%s, %s, %s, %s, %s)",
+            [bioguide_id, position, title, starts_on, ends_on],
         )
 
 
