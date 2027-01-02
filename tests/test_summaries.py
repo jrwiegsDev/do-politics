@@ -578,6 +578,22 @@ def test_the_nightly_summary_jobs_send_what_fits():
         assert "--limit" not in command
 
 
+def test_the_nightly_summary_jobs_start_once_the_bills_are_loaded():
+    blueprint = Path(__file__).resolve().parent.parent / "render.yaml"
+    starts = {}
+    for line in blueprint.read_text().splitlines():
+        if line.strip().startswith("name:"):
+            job = line.split()[-1]
+        elif line.strip().startswith("schedule:"):
+            minute, hour = line.split('"')[1].split()[:2]
+            starts[job] = int(hour) * 60 + int(minute)
+
+    # load-bills has taken 2 hours 21 minutes; a bill it stores after the
+    # drafts start waits a whole day for one.
+    assert starts["draft-new-summaries"] - starts["load-bills"] >= 150
+    assert starts["revise-summaries"] > starts["draft-new-summaries"]
+
+
 @pytest.mark.parametrize("stop_reason", ["max_tokens", "refusal"])
 def test_an_answer_cut_short_or_declined_is_paid_for_but_not_stored(
     committing_conn, stop_reason

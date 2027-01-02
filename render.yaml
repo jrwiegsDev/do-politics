@@ -115,17 +115,19 @@ projects:
               - fromGroup: congress-api
 
           # Plain-language drafts for bills that have none yet, or whose CRS
-          # summary moved to a newer stage, daily, after the bills. As many as
-          # fit within $5 of worst-case cost, about 100 a night; what doesn't
-          # fit waits for the next night. They show on the site marked "Not
-          # yet reviewed by human eyes".
+          # summary moved to a newer stage, daily, after the bills. That load
+          # starts at 09:30 and has run until 11:51, so this waits until 12:15
+          # to see every bill it stored. As many as fit within $5 of
+          # worst-case cost, about 100 a night; what doesn't fit waits for the
+          # next night. They show on the site marked "Not yet reviewed by
+          # human eyes".
           - type: cron
             name: draft-new-summaries
             runtime: python
             plan: 0.5c-512mb
             region: ohio
             autoDeployTrigger: checksPass
-            schedule: "15 10 * * *"
+            schedule: "15 12 * * *"
             buildCommand: uv sync --frozen --no-dev
             startCommand: uv run --no-sync python -m ingest.summaries sample --new-only --budget 5 --fit-budget
             envVars:
@@ -145,7 +147,7 @@ projects:
             plan: 0.5c-512mb
             region: ohio
             autoDeployTrigger: checksPass
-            schedule: "45 10 * * *"
+            schedule: "45 12 * * *"
             buildCommand: uv sync --frozen --no-dev
             startCommand: uv run --no-sync python -m ingest.summaries revise --budget 5 --fit-budget
             envVars:
